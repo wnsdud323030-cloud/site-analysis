@@ -1210,6 +1210,14 @@ function annotationPreview(kind) {
   return '<svg viewBox="-14 -4 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><g>' + shape + '</g></svg>';
 }
 
+function rotatedArrowEnd(position, end, angle = 0) {
+  if (!angle) return end;
+  const radians = angle * Math.PI / 180;
+  const dx = end[0] - position[0], dy = end[1] - position[1];
+  const cos = Math.cos(radians), sin = Math.sin(radians);
+  return [position[0] + dx * cos - dy * sin, position[1] + dx * sin + dy * cos];
+}
+
 function drawMapAnnotations(layer, items, scale, camera, selected, interactive = false) {
   const project = ([x, y]) => camera
     ? [(x * camera.cosine - y * camera.sine) * scale, (x * camera.sine + y * camera.cosine) * scale * camera.depth]
@@ -1225,7 +1233,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
     const group = make('g', {'data-annotation':id});
     if (id === selected) group.setAttribute('data-selected-annotation', '');
     if (kind === 'arrow') {
-      const [endX, endY] = project(end);
+      const [endX, endY] = project(rotatedArrowEnd(position, end, rotation));
       const length = Math.hypot(endX - x, endY - y);
       const angle = Math.atan2(endY - y, endX - x) * 180 / Math.PI;
       const head = Math.min(size * .55, length * .55);
@@ -1261,7 +1269,7 @@ function setupMapAnnotations(card, svg, scale, state) {
   const layer = svg.querySelector('.map-annotations');
   const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['list', 'text', 'text-label', 'color', 'size', 'rotation', 'rotation-label', 'add', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'rotation', 'add', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
   const {list, text, color, size, rotation, add, remove, cancel, status} = elements;
@@ -1285,7 +1293,7 @@ function setupMapAnnotations(card, svg, scale, state) {
     cancel.hidden = !next;
     svg.classList.toggle('is-annotating', Boolean(next));
   };
-  const readRotation = () => kind !== 'arrow' && rotation.validity.valid && Number.isFinite(rotation.valueAsNumber)
+  const readRotation = () => rotation.validity.valid && Number.isFinite(rotation.valueAsNumber)
     ? rotation.valueAsNumber : 0;
   const updatePreviews = () => {
     for (const button of palette) {
@@ -1298,7 +1306,6 @@ function setupMapAnnotations(card, svg, scale, state) {
     const item = selected();
     elements['text-label'].hidden = kind !== 'text';
     remove.disabled = !item;
-    elements['rotation-label'].hidden = kind === 'arrow';
     updatePreviews();
     redraw();
   };
@@ -1323,6 +1330,7 @@ function setupMapAnnotations(card, svg, scale, state) {
   list.onchange = () => select(state.items.find(item => item.id === Number(list.value)));
   for (const button of palette) button.onclick = () => {
     kind = button.dataset.annotationKind;
+    rotation.value = 0;
     select(null);
     text.value = '';
     if (kind === 'text') text.focus();
@@ -1347,6 +1355,11 @@ function setupMapAnnotations(card, svg, scale, state) {
     item.rotation = readRotation();
     redraw();
   };
+  for (const button of panel.querySelectorAll('[data-annotation-turn]')) button.onclick = () => {
+    const angle = readRotation() + Number(button.dataset.annotationTurn);
+    rotation.value = ((angle + 540) % 360) - 180;
+    rotation.oninput();
+  };
   add.onclick = () => {
     if (kind === 'text' && !text.value.trim()) {
       status.textContent = '지도에 넣을 글을 입력하세요.';
@@ -1368,11 +1381,12 @@ function setupMapAnnotations(card, svg, scale, state) {
   };
   const translation = (item, dx, dy) => {
     const frame = svg.viewBox.baseVal;
+    const endpoint = item.end ? rotatedArrowEnd(item.position, item.end, item.rotation) : item.position;
     return [dx, dy].map((delta, axis) => {
       const origin = axis === 0 ? frame.x : frame.y;
       const extent = axis === 0 ? frame.width : frame.height;
       const start = item.position[axis];
-      const end = item.end?.[axis] ?? start;
+      const end = endpoint[axis];
       const minimum = Math.min(0, origin / scale - Math.min(start, end));
       const maximum = Math.max(0, (origin + extent) / scale - Math.max(start, end));
       return Math.max(minimum, Math.min(maximum, delta));
@@ -1425,8 +1439,12 @@ function setupMapAnnotations(card, svg, scale, state) {
   });
   svg.addEventListener('pointerup', event => {
     if (drag?.pointerId !== event.pointerId) return;
-    updateDragOffset(event);
+    const moved = updateDragOffset(event);
     finishDrag(true);
+    if (!moved && !panel.open) {
+      panel.open = true;
+      rotation.scrollIntoView({block:'nearest'});
+    }
   });
   const cancelPointer = event => {
     if (drag?.pointerId === event.pointerId) finishDrag(false);
@@ -1489,7 +1507,7 @@ function setupMapAnnotations(card, svg, scale, state) {
         if (Math.hypot(x - arrowStart[0] * scale, y - arrowStart[1] * scale) < 4) return;
       }
       if (!size.reportValidity() || !Number.isFinite(size.valueAsNumber)) return;
-      if (kind !== 'arrow' && !rotation.reportValidity()) return;
+      if (!rotation.reportValidity()) return;
       if (kind === 'text' && !text.value.trim()) {
         status.textContent = '지도에 넣을 글을 입력하세요.';
         text.focus();
@@ -1601,6 +1619,11 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
             annotationPreview(kind) + '<span>' + label + '</span></button>').join('')}
         </div>
         <div class="annotation-row">
+          <label>회전 각도 (°)
+            <input type="number" min="-360" max="360" step="1" value="0" data-annotation-rotation required>
+          </label>
+          <button type="button" data-annotation-turn="-90" aria-label="왼쪽으로 90도 회전">↶ 90°</button>
+          <button type="button" data-annotation-turn="90" aria-label="오른쪽으로 90도 회전">↷ 90°</button>
           <button type="button" data-annotation-add>지도에 배치</button>
           <button type="button" data-annotation-cancel hidden>취소</button>
         </div>
@@ -1609,9 +1632,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
           <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
           <label>크기 <input type="number" min="8" max="72" step="1" value="20" data-annotation-size></label>
-          <label data-annotation-rotation-label hidden>회전 (°)
-            <input type="number" min="-360" max="360" step="1" value="0" data-annotation-rotation required>
-          </label>
           <button type="button" data-annotation-remove disabled>삭제</button>
         </div>
       </fieldset>
