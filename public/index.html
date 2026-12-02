@@ -240,15 +240,34 @@ function createDensity(features, radius) {
   return { markup, total: cells.size };
 }
 
+
+const legendPanelWidth = 320;
+
+function legendPanel(title, body, bodyHeight, source) {
+  const bodyY = source ? 36 : 25;
+  const height = bodyY + bodyHeight + 9;
+  const sourceLine = source ? '<text x="10" y="29" font-size="10" fill="#53675d">' + source + '</text>' : '';
+  return {
+    height,
+    markup: '<rect width="' + legendPanelWidth + '" height="' + height +
+      '" rx="5" fill="#f6f8f6" stroke="#dce4de"/>' +
+      '<text x="10" y="17" font-size="13" font-weight="bold">' + title + '</text>' + sourceLine +
+      '<g transform="translate(10 ' + bodyY + ')">' + body + '</g>'
+  };
+}
+
 function analysisLegend(title, bands, source = '') {
-  if (!bands.length) return '';
+  if (!bands.length) return {markup: '', height: 0};
+  const columns = 3, rowHeight = 17;
+  const columnWidth = (legendPanelWidth - 20) / columns;
   const mark = bands.map(([label, color], index) => {
-    const x = -305 + index * (bands.length > 5 ? 76 : 117);
-    return '<rect x="' + x + '" y="-310" width="11" height="8" rx="1.5" fill="' + color +
-      '"/><text x="' + (x + 16) + '" y="-302" font-size="9.6">' + label + '</text>';
+    const x = index % columns * columnWidth;
+    const y = Math.floor(index / columns) * rowHeight;
+    return '<rect x="' + x + '" y="' + (y + 2) + '" width="11" height="8" rx="1.5" fill="' + color +
+      '"/><text x="' + (x + 16) + '" y="' + (y + 10) + '" font-size="11">' + label + '</text>';
   }).join('');
-  const credit = source ? '<text x="306" y="-316" font-size="9.6" text-anchor="end">' + source + '</text>' : '';
-  return '<text x="-305" y="-316" font-size="13" font-weight="bold">' + title + '</text>' + credit + mark;
+  const bodyHeight = (Math.ceil(bands.length / columns) - 1) * rowHeight + 12;
+  return legendPanel(title, mark, bodyHeight, source);
 }
 
 function themeLayer(mode, data, radius) {
@@ -526,22 +545,23 @@ function elevationBands(triangles, low, high) {
   return { bands, interval };
 }
 
+
 function elevationLegend(bands, source) {
-  const start = -305, width = 455, swatch = width / bands.length;
+  const width = legendPanelWidth - 20, swatch = width / bands.length;
   const stripes = bands.map(({lower, upper, color}, index) =>
-    '<rect x="' + (start + index * swatch).toFixed(2) + '" y="-316" width="' + swatch.toFixed(2) +
-    '" height="7" fill="' + color + '"><title>' + lower + '–' + upper + ' m</title></rect>').join('');
-  const increment = Math.max(1, Math.ceil(bands.length / 4));
+    '<rect x="' + (index * swatch).toFixed(2) + '" y="1" width="' + swatch.toFixed(2) +
+    '" height="8" fill="' + color + '"><title>' + lower + '–' + upper + ' m</title></rect>').join('');
+  const lastIndex = bands.length;
+  const increment = Math.max(1, Math.ceil(lastIndex / 4));
   const ticks = bands.map(({lower}, index) => [lower, index])
-    .filter(([,index]) => index % increment === 0);
-  ticks.push([bands.at(-1).upper, bands.length]);
+    .filter(([,index]) => index === 0 || (index % increment === 0 && (lastIndex - index) * swatch >= 39));
+  ticks.push([bands.at(-1).upper, lastIndex]);
   const labels = ticks.map(([label, index]) => {
-    const anchor = index === 0 ? 'start' : index === bands.length ? 'end' : 'middle';
-    return '<text x="' + (start + index * swatch).toFixed(2) + '" y="-300.5" font-size="9" text-anchor="' +
+    const anchor = index === 0 ? 'start' : index === lastIndex ? 'end' : 'middle';
+    return '<text x="' + (index * swatch).toFixed(2) + '" y="22" font-size="10" text-anchor="' +
       anchor + '">' + label + 'm</text>';
   }).join('');
-  return '<text x="-305" y="-322" font-size="12" font-weight="bold">표고 구간</text>' +
-    '<text x="306" y="-322" font-size="9.6" text-anchor="end">' + source + '</text>' + stripes + labels;
+  return legendPanel('표고 구간', stripes + labels, 24, source);
 }
 
 async function contourSurface(origin, radius) {
@@ -735,7 +755,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="-330 -332 660 718" aria-label="대지분석 지도">
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
       <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
-      <rect x="-330" y="-332" width="660" height="718" fill="#fff"/>
+      <rect class="map-paper" x="-330" y="-332" width="660" height="718" fill="#fff"/>
       <circle r="300" fill="#f4f5f1" stroke="#aab7ad"/>
       <g clip-path="url(#editor-extent)">
         ${landscape}
@@ -753,7 +773,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       </g>
       <g fill="#214e40" font-family="sans-serif">
         <text x="290" y="-296" font-size="16">↑ N</text>
-        <g class="analysis-legend"></g>
+        <g class="analysis-legend" transform="translate(-305 340)"></g>
         ${scaleBar(radius, -305, 322, '#214e40')}
         <g data-map-layer="green" data-background-legend="">
           <rect x="-95" y="316" width="18" height="11" fill="${greenFill}" stroke="#91ad76" stroke-width="0.6"/>
@@ -768,9 +788,11 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <path d="M153 322h22" stroke="#c54732" stroke-width="2.5"/>
           <text x="183" y="326" font-size="12">대지 경계</text>
         </g>
-        <text x="-305" y="351" font-size="10">© OpenStreetMap contributors · openstreetmap.org/copyright</text>
-        ${useOfficialBuildings ? '<text data-map-layer="buildings" x="-305" y="365" font-size="10">' + officialBuildingCredit + '</text>' : ''}
-        <g data-map-layer="parcels">${parcels.credit}</g>
+        <g class="map-credits">
+          <text x="-305" y="351" font-size="10">© OpenStreetMap contributors · openstreetmap.org/copyright</text>
+          ${useOfficialBuildings ? '<text data-map-layer="buildings" x="-305" y="365" font-size="10">' + officialBuildingCredit + '</text>' : ''}
+          <g data-map-layer="parcels">${parcels.credit}</g>
+        </g>
       </g>
     </svg>
     <details><summary>지도 기호</summary>연두색은 녹지, 옅은 파란 면은 호수·저수지·하천 수면, 파란 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 회색 면은 건물, 회색 선은 도로, 진한 초록색 점은 검색한 주소 위치입니다.</details>`;
@@ -798,6 +820,15 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   let loadingSurface = false;
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
+  const credits = svg.querySelector('.map-credits');
+  const paper = svg.querySelector('.map-paper');
+  let legendHeight = 0;
+  let mapHeight = 718;
+
+  function setLegend({markup, height}) {
+    legend.innerHTML = markup;
+    legendHeight = height;
+  }
 
   function updateTheme() {
     selectedAnalysis = select.value;
@@ -807,7 +838,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     underlay.innerHTML = theme.underlay;
     surface.replaceChildren();
     pointsLayer.innerHTML = theme.points;
-    legend.innerHTML = analysisLegend(analysisLabels[selectedAnalysis], theme.bands);
+    setLegend(analysisLegend(analysisLabels[selectedAnalysis], theme.bands));
     legend.removeAttribute('display');
     if (theme.layerName) {
       legend.setAttribute('data-map-layer', theme.layerName);
@@ -822,7 +853,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (mode === 'sunlight') {
       const result = sunlightSurface(analysisData, radius, sunlightDate);
       surface.innerHTML = result.markup;
-      legend.innerHTML = result.legend;
+      setLegend(result.legend);
       description.textContent = result.caption;
     }
     description.hidden = !description.textContent;
@@ -831,7 +862,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     analysisSurface(mode, analysisData.origin, radius).then(result => {
       if (!card.isConnected || select.value !== mode) return;
       surface.innerHTML = result.markup;
-      legend.innerHTML = result.legend ?? analysisLegend(analysisLabels[mode], result.bands, result.source);
+      setLegend(result.legend ?? analysisLegend(analysisLabels[mode], result.bands, result.source));
       description.textContent = result.caption;
       loadingSurface = false;
       update();
@@ -877,6 +908,11 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   }
 
   function update() {
+    const extraHeight = legendHeight && legend.getAttribute('display') !== 'none' ? legendHeight + 3 : 0;
+    mapHeight = 718 + extraHeight;
+    credits.setAttribute('transform', 'translate(0 ' + extraHeight + ')');
+    svg.setAttribute('viewBox', '-330 -332 660 ' + mapHeight);
+    paper.setAttribute('height', mapHeight);
     const { drawing, closed } = state;
     const displayedPoints = points.map(([x, y]) => [x * unitsPerMetre, y * unitsPerMetre]);
     const beyondRadius = points.some(([x, y]) => Math.hypot(x, y) > radius + 1e-8);
@@ -949,7 +985,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     copy.removeAttribute('class');
     for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
     copy.setAttribute('width', '660');
-    copy.setAttribute('height', '718');
+    copy.setAttribute('height', mapHeight);
     try {
       const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
       const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
