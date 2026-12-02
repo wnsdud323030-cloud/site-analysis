@@ -727,7 +727,7 @@ async function zoningSurface(origin, radius) {
   if (!parcelEndpoint) throw Error('용도지역은 공개 사이트에서 불러올 수 있습니다.');
   const [lon, lat] = origin;
   const url = new URL(parcelEndpoint, location.href);
-  url.search = new URLSearchParams({lon, lat, radius, layer:'zoning'});
+  url.search = new URLSearchParams({lon, lat, radius, layer:'zoning', schema:'2'});
   let result;
   try {
     result = await (await response(url, 22000)).json();
