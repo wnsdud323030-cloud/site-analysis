@@ -10,6 +10,10 @@
 .editor-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .editor-controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 8px}
 .editor-controls button:first-child,.editor-controls button:last-child{background:#214e40;color:white}
+.analysis-control{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.analysis-control label{font-weight:600;font-size:14px}
+.analysis-control select{font:inherit;min-width:160px;padding:7px 10px;border:1px solid #a1b0a7;border-radius:6px;background:#fff;color:#172b26}
+.analysis-caption{margin:4px 0 10px;font-size:14px;color:#445e51}
 .editor-layers{display:flex;flex-wrap:wrap;gap:8px 14px;margin:10px 0 12px;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
 .editor-layers legend{padding:0 4px;font-size:14px;font-weight:600}
 .editor-layers label{display:inline-flex;gap:5px;align-items:center;font-size:14px;white-space:nowrap;cursor:pointer}
@@ -46,7 +50,7 @@ const radiusInput = document.querySelector('#radius');
 const sampleRadius = 300;
 // 지도 그림에서 원의 크기는 고정하고, 실제 거리를 이 좌표계로 환산합니다.
 const mapRadius = 300;
-const sampleMap = { query: sample, address: sample, origin: center, ways: original, buildingRelations: [], greens: null, waterAreas: [], waterways: [], radius: sampleRadius, source: '저장된 지도 · 녹지·수공간 미포함' };
+const sampleMap = { query: sample, address: sample, origin: center, ways: original, buildingRelations: [], greens: null, waterAreas: [], waterways: [], publicPlaces: [], radius: sampleRadius, source: '저장된 지도 · 녹지·수공간 미포함' };
 let loadedMap = sampleMap;
 let displayedRadius = sampleRadius;
 let boundaryState = { points: [], drawing: false, closed: false };
@@ -108,6 +112,139 @@ const editorLayerLabels = {
   center: '검색 위치'
 };
 const editorVisibility = Object.fromEntries(Object.keys(editorLayerLabels).map(layer => [layer, true]));
+const analysisLabels = {
+  base: '기본 지도',
+  levels: '건물 층수',
+  lowHigh: '저층·고층 분포',
+  roads: '도로 위계',
+  transit: '대중교통',
+  facilities: '생활시설',
+  trees: '개별 수목',
+  density: '건물 밀집도'
+};
+let selectedAnalysis = 'base';
+const levelBands = [
+  ['1–2층', '#d3e8f5'], ['3–4층', '#9fc9e2'], ['5–9층', '#588db8'], ['10층 이상', '#244f75'], ['층수 미등록', '#c5c8c0']
+];
+const heightBands = [
+  ['1–4층 · 저층', '#8a63a9'], ['5–9층 · 중간', '#bfc5bc'], ['10층 이상 · 고층', '#bb4467'], ['층수 미등록', '#e1e2dc']
+];
+const roadBands = [
+  ['간선도로', '#1c6388', 4.1], ['연결도로', '#3886a9', 3], ['생활도로', '#66a1b6', 2], ['보행로·기타', '#9cbfc5', 1.4]
+];
+const transitBands = [['버스', '#c25735'], ['철도·도시철도', '#276d97']];
+const facilityBands = [['교육·돌봄', '#854d9a'], ['의료', '#a43554'], ['공공·문화', '#2e6d97'], ['생활·상업', '#875520']];
+const treeBands = [['등록 수목', '#468050']];
+const densityBands = [['1–5동', '#f5dfc3'], ['6–15동', '#e9b789'], ['16–30동', '#c97853'], ['31동 이상', '#8d484e']];
+
+function levelsValue(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : null;
+}
+
+function roadBand(type) {
+  const base = type.replace(/_link$/, '');
+  if (['motorway', 'trunk', 'primary'].includes(base)) return 0;
+  if (['secondary', 'tertiary'].includes(base)) return 1;
+  return ['residential', 'unclassified', 'living_street', 'service'].includes(base) ? 2 : 3;
+}
+
+function representativePoint(ring) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of ring) {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  return [(minX + maxX) / 2, (minY + maxY) / 2];
+}
+
+function createDensity(features, radius) {
+  const size = 100 * mapRadius / radius;
+  const cells = new Map();
+  for (const {rings} of features) {
+    const [x, y] = representativePoint(rings[0]);
+    if (Math.hypot(x, y) > mapRadius) continue;
+    const col = Math.floor(x / size), row = Math.floor(y / size);
+    const key = col + ',' + row;
+    const cell = cells.get(key) ?? { x: col * size, y: row * size, count: 0 };
+    cell.count++;
+    cells.set(key, cell);
+  }
+  const markup = Array.from(cells.values(), ({x, y, count}) => {
+    const band = count <= 5 ? 0 : count <= 15 ? 1 : count <= 30 ? 2 : 3;
+    return '<rect x="' + x.toFixed(2) + '" y="' + y.toFixed(2) + '" width="' + size.toFixed(2) +
+      '" height="' + size.toFixed(2) + '" fill="' + densityBands[band][1] + '" fill-opacity=".83" stroke="#fbf6ef" stroke-width=".55"/>';
+  }).join('');
+  return { markup, total: cells.size };
+}
+
+function analysisLegend(title, bands) {
+  if (!bands.length) return '';
+  const mark = bands.map(([label, color], index) => {
+    const x = -305 + index * 117;
+    return '<rect x="' + x + '" y="-310" width="11" height="8" rx="1.5" fill="' + color +
+      '"/><text x="' + (x + 16) + '" y="-302" font-size="9.6">' + label + '</text>';
+  }).join('');
+  return '<text x="-305" y="-316" font-size="13" font-weight="bold">' + title + '</text>' + mark;
+}
+
+function themeLayer(mode, data, radius) {
+  const {roads, buildings, places} = data;
+  const buildShapes = (bands, classify) => {
+    const groups = bands.map(() => []);
+    for (const feature of buildings) groups[classify(feature.levels)].push(feature.rings);
+    return groups.map((rings, index) => polygonLayer(rings, 'building-band', bands[index][1], '#66766f', '.28')).join('');
+  };
+  const roadShapes = roads.map(({r, p}) => {
+    const band = mode === 'roads' ? roadBands[roadBand(r)] : null;
+    const wide = major.has(r.replace(/_link$/, ''));
+    const color = band?.[1] ?? (wide ? '#a4ada7' : '#c8ceca');
+    const width = band?.[2] ?? (wide ? 5 : 1.7);
+    return '<path d="' + pathData(p) + '" stroke="' + color + '" stroke-width="' + width + '"/>';
+  }).join('');
+  const baseColor = mode === 'base' || mode === 'roads' ? '#76827b' : mode === 'density' ? '#ad9d91' : '#c2c7c1';
+  const layer = {
+    roads: roadShapes,
+    buildings: polygonLayer(buildings.map(item => item.rings), 'building-footprints', baseColor, baseColor, '.45'),
+    underlay: '', points: '', bands: [], layerName: '', description: ''
+  };
+  if (mode === 'levels' || mode === 'lowHigh') {
+    const fine = mode === 'levels';
+    const known = buildings.filter(item => item.levels !== null).length;
+    layer.bands = fine ? levelBands : heightBands;
+    layer.layerName = 'buildings';
+    const limits = fine ? [2, 4, 9, Infinity] : [4, 9, Infinity];
+    layer.buildings = buildShapes(layer.bands, levels =>
+      levels === null ? limits.length : limits.findIndex(limit => levels <= limit));
+
+    layer.description = '지상층수 자료 ' + known.toLocaleString('ko-KR') + ' / ' +
+      buildings.length.toLocaleString('ko-KR') + '동. ' +
+      (fine ? '층수 미등록 건물은 회색으로 표시합니다.' : '저층과 고층 구간은 다이어그램용 분류입니다.');
+  } else if (mode === 'roads') {
+    layer.bands = roadBands;
+    layer.layerName = 'roads';
+    layer.description = 'OpenStreetMap 도로 유형에 따라 ' + roads.length.toLocaleString('ko-KR') + '개 구간을 나눴습니다.';
+  } else if (mode === 'density') {
+    const density = createDensity(buildings, radius);
+    layer.bands = densityBands;
+    layer.layerName = 'buildings';
+    layer.underlay = density.markup;
+    layer.description = '100m 격자마다 대표 위치가 들어가는 건물 수를 표시합니다. 값이 있는 격자 ' +
+      density.total.toLocaleString('ko-KR') + '개.';
+  } else if (mode !== 'base') {
+    layer.bands = {transit: transitBands, facilities: facilityBands, trees: treeBands}[mode];
+    const points = places.filter(place => place.group === mode);
+    layer.points = points.map(({p: [x, y], band}) =>
+      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="' + (mode === 'trees' ? '2' : '3.6') +
+      '" fill="' + layer.bands[band][1] + '" stroke="#fff" stroke-width=".8"/>').join('');
+    layer.description = points.length
+      ? '이 범위에 OpenStreetMap에 등록된 지점 ' + points.length.toLocaleString('ko-KR') + '개를 표시합니다.'
+      : '이 범위에서 OpenStreetMap에 등록된 지점을 찾지 못했습니다.';
+  }
+  return layer;
+}
 
 function setEditorLayerVisibility(svg, layer, visible) {
   for (const element of svg.querySelectorAll('[data-map-layer="' + layer + '"]')) {
@@ -116,7 +253,7 @@ function setEditorLayerVisibility(svg, layer, visible) {
   }
 }
 
-function renderBoundaryEditor(address, roads, buildings, landscape, parcels, radius, state, useOfficialBuildings) {
+function renderBoundaryEditor(address, analysisData, landscape, parcels, radius, state, useOfficialBuildings) {
   const card = document.createElement('article');
   card.className = 'editor';
   card.innerHTML = `
@@ -128,6 +265,12 @@ function renderBoundaryEditor(address, roads, buildings, landscape, parcels, rad
       <button type="button" data-action="reset">다시 그리기</button>
       <button type="button" data-action="save">지도 SVG 저장</button>
     </div>
+    <div class="analysis-control">
+      <label for="analysis-mode">분석 주제</label>
+      <select id="analysis-mode">${Object.entries(analysisLabels).map(([value, label]) =>
+        '<option value="' + value + '">' + label + '</option>').join('')}</select>
+    </div>
+    <p class="analysis-caption" role="status" hidden></p>
     <fieldset class="editor-layers">
       <legend>지도 레이어</legend>
       ${Object.entries(editorLayerLabels).map(([layer, label]) =>
@@ -141,9 +284,11 @@ function renderBoundaryEditor(address, roads, buildings, landscape, parcels, rad
       <circle r="300" fill="#f4f5f1" stroke="#aab7ad"/>
       <g clip-path="url(#editor-extent)">
         ${landscape}
+        <g class="analysis-underlay" data-map-layer="buildings"></g>
         <g data-map-layer="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
-        <g data-map-layer="buildings">${polygonLayer(buildings, 'editor-buildings', '#76827b', '#76827b', '0.45')}</g>
+        <g class="editor-buildings" data-map-layer="buildings"></g>
         <g data-map-layer="parcels">${parcels.layer}</g>
+        <g class="analysis-points"></g>
         <circle data-map-layer="center" r="3.5" fill="#214e40" stroke="#fff" stroke-width="1.2"/>
         <g data-map-layer="boundary">
           <path class="editor-boundary" fill="none" stroke="#c54732" stroke-width="2.5" stroke-linejoin="round"/>
@@ -152,6 +297,7 @@ function renderBoundaryEditor(address, roads, buildings, landscape, parcels, rad
       </g>
       <g fill="#214e40" font-family="sans-serif">
         <text x="290" y="-296" font-size="16">↑ N</text>
+        <g class="analysis-legend"></g>
         ${scaleBar(radius, -305, 322, '#214e40')}
         <g data-map-layer="green">
           <rect x="-95" y="316" width="18" height="11" fill="${greenFill}" stroke="#91ad76" stroke-width="0.6"/>
@@ -184,14 +330,33 @@ function renderBoundaryEditor(address, roads, buildings, landscape, parcels, rad
   const points = state.points;
   const unitsPerMetre = mapRadius / radius;
 
-  for (const { r, p } of roads) {
-    const path = document.createElementNS(svgNamespace, 'path');
-    const wide = major.has(r.replace(/_link$/, ''));
-    path.setAttribute('d', pathData(p));
-    path.setAttribute('stroke', wide ? '#a4ada7' : '#c8ceca');
-    path.setAttribute('stroke-width', wide ? '5' : '1.7');
-    roadLayer.append(path);
+  const select = card.querySelector('#analysis-mode');
+  const description = card.querySelector('.analysis-caption');
+  const buildingLayer = svg.querySelector('.editor-buildings');
+  const underlay = svg.querySelector('.analysis-underlay');
+  const pointsLayer = svg.querySelector('.analysis-points');
+  const legend = svg.querySelector('.analysis-legend');
+
+  function updateTheme() {
+    selectedAnalysis = select.value;
+    const theme = themeLayer(selectedAnalysis, analysisData, radius);
+    roadLayer.innerHTML = theme.roads;
+    buildingLayer.innerHTML = theme.buildings;
+    underlay.innerHTML = theme.underlay;
+    pointsLayer.innerHTML = theme.points;
+    legend.innerHTML = analysisLegend(analysisLabels[selectedAnalysis], theme.bands);
+    legend.removeAttribute('display');
+    if (theme.layerName) {
+      legend.setAttribute('data-map-layer', theme.layerName);
+      setEditorLayerVisibility(svg, theme.layerName, editorVisibility[theme.layerName]);
+    } else legend.removeAttribute('data-map-layer');
+    description.textContent = theme.description;
+    description.hidden = !theme.description;
   }
+
+  select.value = selectedAnalysis;
+  select.onchange = updateTheme;
+  updateTheme();
 
   for (const toggle of card.querySelectorAll('[data-layer-toggle]')) {
     const layer = toggle.dataset.layerToggle;
@@ -284,7 +449,8 @@ function renderBoundaryEditor(address, roads, buildings, landscape, parcels, rad
     copy.setAttribute('width', '660');
     copy.setAttribute('height', '718');
     try {
-      await downloadMapSvg(copy, address + '_' + radius + 'm_' + (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석'), useOfficialBuildings);
+      const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
+      await downloadMapSvg(copy, address + '_' + radius + 'm_' + label, useOfficialBuildings);
     } catch {
       status.textContent = 'SVG 저장에 실패했습니다. 다시 시도하세요.';
     }
@@ -334,7 +500,7 @@ async function downloadMapSvg(svg, name, renderOfficialBuildings) {
  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,source}, radius){
+function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,publicPlaces,source}, radius){
  displayedRadius = radius;
  grid.replaceChildren();
  const unitsPerMetre = mapRadius / radius;
@@ -342,17 +508,23 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
   const [x, y] = local(point, origin);
   return [x * unitsPerMetre, y * unitsPerMetre];
  };
- const projected = ways.map(([b, r, geo]) => ({
-  b, r, p: geo.map(projectPoint)
+ const projected = ways.map(([b, r, geo, levels = null]) => ({
+  b, r, p: geo.map(projectPoint), levels
  }));
  const roads = projected.filter(({r, p}) => r && p.length > 1 && crosses(p, false));
  const singleBuildings = projected.filter(({b, p}) => b && b !== 'no' && p.length > 3 &&
-  p[0][0] === p.at(-1)[0] && p[0][1] === p.at(-1)[1] && crosses(p, true)).map(({p}) => [p]);
+  p[0][0] === p.at(-1)[0] && p[0][1] === p.at(-1)[1] && crosses(p, true)).map(({p, levels}) => ({rings: [p], levels}));
  const projectPolygons = polygons => polygons.map(rings => rings.map(ring => ring.map(projectPoint)))
   .filter(rings => rings.some(ring => crosses(ring, true)));
- const officialInRadius = projectPolygons(officialBuildings ?? []);
+ const projectBuildings = features => features.map(({rings, levels}) => ({
+  rings: rings.map(ring => ring.map(projectPoint)), levels
+ })).filter(({rings}) => rings.some(ring => crosses(ring, true)));
+ const officialInRadius = projectBuildings(officialBuildings ?? []);
  const useOfficialBuildings = officialInRadius.length > 0;
- const buildings = useOfficialBuildings ? officialInRadius : singleBuildings.concat(projectPolygons(buildingRelations));
+ const buildingFeatures = useOfficialBuildings ? officialInRadius : singleBuildings.concat(projectBuildings(buildingRelations));
+ const buildings = buildingFeatures.map(({rings}) => rings);
+ const places = publicPlaces.map(({group, band, point}) => ({group, band, p: projectPoint(point)}))
+  .filter(({p}) => Math.hypot(...p) <= mapRadius);
  const buildingSource = useOfficialBuildings ? '건물 · 행정안전부' : '건물 · OpenStreetMap';
  statusBox.textContent=address+' · 반경 '+radius.toLocaleString('ko-KR')+' m · '+origin[1].toFixed(6)+'° N, '+origin[0].toFixed(6)+'° E · '+source+' · '+buildingSource;
  const greenMarkup = polygonLayer(projectPolygons(greens ?? []), 'green-layer', greenFill, '#91ad76', '0.6');
@@ -373,7 +545,7 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  };
  const editableLandscape = '<g data-map-layer="green">' + greenMarkup + '</g>' +
   '<g data-map-layer="water">' + streamMarkup + waterMarkup + '</g>';
- renderBoundaryEditor(address, roads, buildings, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
+ renderBoundaryEditor(address, {roads, buildings: buildingFeatures, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
  for(const road of [false,true]){
   const title=road?'도로망':'건물과 빈 공간', id=road?'roads':'buildings';
   const paths = road ? roads.map(({p, r}) => {
@@ -457,10 +629,36 @@ function joinRings(segments) {
  return rings;
 }
 
+const educationPlaces = new Set(['school', 'kindergarten', 'childcare', 'college', 'university']);
+const medicalPlaces = new Set(['hospital', 'clinic', 'doctors', 'dentist', 'pharmacy']);
+const civicPlaces = new Set(['police', 'fire_station', 'townhall', 'community_centre', 'library', 'social_facility', 'post_office', 'arts_centre']);
+const retailPlaces = new Set(['supermarket', 'convenience', 'mall', 'department_store']);
+const railPlaces = new Set(['station', 'halt', 'tram_stop', 'subway_entrance']);
+
+function classifyPlaces(tags) {
+ const categories = [];
+ const amenity = tags.get('amenity');
+ const railway = tags.get('railway');
+ const platform = tags.get('public_transport') === 'platform';
+ if (tags.get('highway') === 'bus_stop' || amenity === 'bus_station' || (platform && tags.get('bus') === 'yes')) {
+  categories.push(['transit', 0]);
+ }
+ if (railPlaces.has(railway) || (platform && ['train', 'subway', 'tram'].some(key => tags.get(key) === 'yes'))) {
+  categories.push(['transit', 1]);
+ }
+ if (educationPlaces.has(amenity)) categories.push(['facilities', 0]);
+ else if (medicalPlaces.has(amenity)) categories.push(['facilities', 1]);
+ else if (civicPlaces.has(amenity)) categories.push(['facilities', 2]);
+ else if (amenity === 'marketplace' || retailPlaces.has(tags.get('shop'))) categories.push(['facilities', 3]);
+ if (tags.get('natural') === 'tree') categories.push(['trees', 0]);
+ return categories;
+}
+
 function parseFeatures(xml, extraDocuments = []) {
  const elements = name => [xml, ...extraDocuments].flatMap(doc => Array.from(doc.querySelectorAll(name)));
- const nodes = new Map(elements('node').map(node =>
-  [node.id, [+node.getAttribute('lon'), +node.getAttribute('lat')]]));
+ const nodeElements = new Map(elements('node').map(node => [node.id, node]));
+ const nodes = new Map(Array.from(nodeElements, ([id, node]) =>
+  [id, [+node.getAttribute('lon'), +node.getAttribute('lat')]]));
  const waysById = new Map(elements('way').map(way =>
   [way.id, {tags: getTags(way), refs: Array.from(way.querySelectorAll('nd'), nd => nd.getAttribute('ref'))}]));
  const coordinates = refs => refs.map(ref => nodes.get(ref));
@@ -469,6 +667,14 @@ function parseFeatures(xml, extraDocuments = []) {
  const buildingRelations = [];
  const waterAreas = [];
  const waterways = [];
+ const publicPlaces = [];
+ const addPlaces = (categories, point) => {
+  if (!point.every(Number.isFinite)) return;
+  for (const [group, band] of categories) publicPlaces.push({group, band, point});
+ };
+ for (const [id, node] of nodeElements) {
+  if (node.childElementCount) addPlaces(classifyPlaces(getTags(node)), nodes.get(id));
+ }
  const greenMembers = new Set();
  const buildingMembers = new Set();
  const waterMembers = new Set();
@@ -480,7 +686,8 @@ function parseFeatures(xml, extraDocuments = []) {
   const green = isGreen(tags);
   const building = isBuilding(tags);
   const water = isWaterArea(tags);
-  if (tags.get('type') !== 'multipolygon' || !(green || building || water)) continue;
+  const categories = classifyPlaces(tags);
+  if (tags.get('type') !== 'multipolygon' || !(green || building || water || categories.length)) continue;
   const members = Array.from(relation.querySelectorAll('member'), member => ({
    type: member.getAttribute('type'),
    role: member.getAttribute('role') || 'outer',
@@ -506,8 +713,9 @@ function parseFeatures(xml, extraDocuments = []) {
   const rings = [...outerRings, ...innerRings].map(coordinates);
   if (rings.some(ring => ring.some(point => !point))) continue;
   if (green) greens.push(rings);
-  if (building) buildingRelations.push(rings);
+  if (building) buildingRelations.push({rings, levels: levelsValue(tags.get('building:levels'))});
   if (water) waterAreas.push(rings);
+  if (categories.length) addPlaces(categories, representativePoint(rings[0]));
   for (const member of members) {
    if (member.role !== 'outer') continue;
    if (green) greenMembers.add(member.ref);
@@ -522,8 +730,10 @@ function parseFeatures(xml, extraDocuments = []) {
   const points = coordinates(refs);
   const complete = points.every(Boolean);
   const completeBuilding = complete ? building : '';
-  if (completeBuilding || road) ways.push([completeBuilding, road, points.filter(Boolean)]);
+  if (completeBuilding || road) ways.push([completeBuilding, road, points.filter(Boolean), levelsValue(tags.get('building:levels'))]);
   if (complete && isClosedRing(refs)) {
+   const categories = classifyPlaces(tags);
+   if (categories.length) addPlaces(categories, representativePoint(points));
    if (isGreen(tags) && !greenMembers.has(id)) greens.push([points]);
    if (isWaterArea(tags) && !waterMembers.has(id)) waterAreas.push([points]);
   }
@@ -532,7 +742,7 @@ function parseFeatures(xml, extraDocuments = []) {
    waterways.push({type, points});
   }
  }
- return {ways, greens, buildingRelations, waterAreas, waterways, missingAreaWays, missingAreaNodes};
+ return {ways, greens, buildingRelations, waterAreas, waterways, publicPlaces, missingAreaWays, missingAreaNodes};
 }
 
 const osmApi = 'https://api.openstreetmap.org/api/0.6/';
@@ -584,7 +794,7 @@ async function readOfficialBuildings([lon, lat], radius) {
   spatialRel: 'esriSpatialRelIntersects',
   inSR: '4326',
   outSR: '4326',
-  outFields: 'objectid',
+  outFields: 'objectid,GRO_FLO_CO',
   returnGeometry: 'true',
   geometryPrecision: '7',
   orderByFields: 'objectid',
@@ -597,10 +807,10 @@ async function readOfficialBuildings([lon, lat], radius) {
   params.set('resultOffset', String(offset));
   const page = await (await response(buildingApi + '?' + params, 9000)).json();
   if (page.error || !Array.isArray(page.features)) throw Error('전국 건물 도형을 읽지 못했습니다.');
-  for (const {geometry} of page.features) {
+  for (const {geometry, attributes} of page.features) {
    const rings = geometry?.rings?.filter(ring => ring.length > 3 && ring.every(point =>
     Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1])));
-   if (rings?.length) footprints.push(rings);
+   if (rings?.length) footprints.push({rings, levels: levelsValue(attributes?.gro_flo_co ?? attributes?.GRO_FLO_CO)});
   }
   more = page.exceededTransferLimit === true;
   if (more && !page.features.length) throw Error('전국 건물 도형의 나머지 페이지를 읽지 못했습니다.');
