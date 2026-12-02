@@ -41,6 +41,10 @@
 .annotation-status{margin:4px 0;font-size:14px;color:#326753}
 .editor-map:not(.is-annotating):not(.is-drawing) [data-annotation]{cursor:pointer}
 .editor-map [data-selected-annotation]{filter:drop-shadow(0 0 2px #176ca6)}
+.annotation-row[hidden]{display:none}
+.annotation-row label.annotation-fill-toggle{display:inline-flex;align-items:center;gap:6px;min-height:36px}
+.annotation-fill-toggle input{accent-color:#214e40}
+.editor-map .map-annotations [data-resize-x]{cursor:crosshair;touch-action:none}
 .editor-map:not(.is-drawing):not(.is-annotating) .map-annotations [data-annotation]{cursor:grab;touch-action:none}
 .editor-map.is-dragging-annotation,.editor-map.is-dragging-annotation .map-annotations [data-annotation]{cursor:grabbing}
 .annotation-palette{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px;max-width:328px;margin:6px 0 4px}
@@ -1280,8 +1284,12 @@ const annotationKinds = {arrow: '화살표', circle: '원', rectangle: '사각�
 const annotationStrokeDefault = {arrow: 2.5, circle: 1.6, rectangle: 1.6};
 const annotationShapePaths = {
   circle: 'M10 10A10 10 0 1 1-10 10A10 10 0 1 1 10 10Z',
-  rectangle: 'M-10 3H10V17H-10Z'
+  rectangle: 'M-9 1H9V19H-9Z'
 };
+
+function isResizableAnnotation(kind) {
+  return kind === 'circle' || kind === 'rectangle';
+}
 
 function annotationPreview(kind) {
   const shape = kind === 'text' ? '<text x="0" y="16" font-size="17" font-weight="650" text-anchor="middle" fill="currentColor" stroke="none">가</text>'
@@ -1305,7 +1313,8 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
     return element;
   };
   layer.replaceChildren();
-  for (const {id, kind, position, end, color, size, text, rotation = 0, strokeWidth = annotationStrokeDefault[kind]} of items) {
+  for (const item of items) {
+    const {id, kind, position, end, color, size, text, rotation = 0, strokeWidth = annotationStrokeDefault[kind]} = item;
     const [x, y] = position.map(value => value * scale);
     const group = make('g', {'data-annotation':id});
     if (id === selected) group.setAttribute('data-selected-annotation', '');
@@ -1332,11 +1341,28 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       label.textContent = text;
       group.append(label);
     } else {
-      group.setAttribute('transform', groundTransform + 'translate(' + x + ' ' + y + ') rotate(' + rotation + ') scale(' + size / 20 + ') translate(0 -10)');
+      const width = item.width ?? size;
+      const height = item.height ?? (kind === 'rectangle' ? size * .7 : size);
+      const halfWidth = width / 2, halfHeight = height / 2;
+      group.setAttribute('transform', groundTransform + 'translate(' + x + ' ' + y + ') rotate(' + rotation + ')');
       if (interactive) group.append(make('rect', {
-        x:-14, y:-4, width:28, height:28, fill:'transparent', 'data-annotation-hit':''
+        x:-halfWidth - 3, y:-halfHeight - 3, width:width + 6, height:height + 6,
+        fill:'transparent', 'data-annotation-hit':''
       }));
-      group.append(make('path', {d:annotationShapePaths[kind], fill:'none', stroke:color, 'stroke-width':strokeWidth / (size / 20), 'stroke-linejoin':'round'}));
+      const paint = {fill:item.fillEnabled ? item.fillColor : 'none', 'fill-opacity':(item.fillOpacity ?? 35) / 100,
+        stroke:color, 'stroke-width':strokeWidth, 'stroke-linejoin':'round', 'data-annotation-shape':kind};
+      group.append(kind === 'circle'
+        ? make('ellipse', {rx:halfWidth, ry:halfHeight, ...paint})
+        : make('rect', {x:-halfWidth, y:-halfHeight, width, height, ...paint}));
+      if (interactive && id === selected) {
+        group.append(make('rect', {x:-halfWidth, y:-halfHeight,width,height,fill:'none',stroke:'#246b98',
+          'stroke-width':'1', 'stroke-dasharray':'4 3', 'pointer-events':'none', 'data-annotation-hit':''}));
+        for (const dx of [-1, 1]) for (const dy of [-1, 1]) {
+          group.append(make('rect', {x:dx * halfWidth - 5, y:dy * halfHeight - 5, width:10, height:10, rx:1,
+            fill:'#fff', stroke:'#246b98', 'stroke-width':'1.5', 'data-annotation-hit':'',
+            'data-resize-x':dx, 'data-resize-y':dy}));
+        }
+      }
     }
     layer.append(group);
   }
@@ -1349,10 +1375,11 @@ function setupMapAnnotations(card, svg, scale, state) {
   const layer = svg.querySelector('.map-annotations');
   const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['list', 'text', 'text-label', 'color', 'size', 'stroke', 'stroke-label', 'rotation', 'plane', 'add', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'size-label', 'width', 'height', 'shape-controls', 'fill-enabled', 'fill-color', 'transparency', 'stroke', 'stroke-label', 'rotation', 'plane', 'add', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
-  const {list, text, color, size, stroke, rotation, plane, add, remove, cancel, status} = elements;
+  const {list, text, color, size, width, height, stroke, rotation, plane, add, remove, cancel, status, transparency,
+    'fill-enabled':fillEnabled, 'fill-color':fillColor} = elements;
   let kind = state.items.find(item => item.id === state.selected)?.kind ?? 'arrow';
   let drag = null;
   let editable = false;
@@ -1360,7 +1387,10 @@ function setupMapAnnotations(card, svg, scale, state) {
   let action = null;
   let arrowStart = null;
   const selected = () => state.items.find(item => item.id === state.selected);
-  const redraw = () => drawMapAnnotations(layer, state.items, scale, camera, editable ? state.selected : null, editable);
+  const redraw = preview => {
+    const items = preview ? state.items.map(item => item.id === preview.id ? preview : item) : state.items;
+    drawMapAnnotations(layer, items, scale, camera, editable ? state.selected : null, editable);
+  };
   const refreshList = () => {
     list.replaceChildren(new Option('선택 안 함', ''));
     for (const item of state.items) list.add(new Option(item.id + '. ' + (item.text || annotationKinds[item.kind]), item.id));
@@ -1386,6 +1416,8 @@ function setupMapAnnotations(card, svg, scale, state) {
     const item = selected();
     elements['text-label'].hidden = kind !== 'text';
     elements['stroke-label'].hidden = kind === 'text';
+    elements['size-label'].hidden = isResizableAnnotation(kind);
+    elements['shape-controls'].hidden = !isResizableAnnotation(kind);
     remove.disabled = !item;
     updatePreviews();
     redraw();
@@ -1410,6 +1442,13 @@ function setupMapAnnotations(card, svg, scale, state) {
       kind = item.kind;
       color.value = item.color;
       size.value = item.size;
+      if (isResizableAnnotation(kind)) {
+        width.value = item.width ?? item.size;
+        height.value = item.height ?? (kind === 'rectangle' ? item.size * .7 : item.size);
+        fillEnabled.checked = Boolean(item.fillEnabled);
+        fillColor.value = item.fillColor ?? item.color;
+        transparency.value = 100 - (item.fillOpacity ?? 35);
+      }
       stroke.value = item.strokeWidth ?? annotationStrokeDefault[kind] ?? 2.5;
       rotation.value = item.rotation ?? 0;
       updatePlaneChoices(item.explodedPlane ?? '');
@@ -1435,13 +1474,22 @@ function setupMapAnnotations(card, svg, scale, state) {
     else add.click();
   };
   const validNumber = input => input.validity.valid && Number.isFinite(input.valueAsNumber);
-  const validateDimensions = () => size.reportValidity() && validNumber(size)
-    && (kind === 'text' || (stroke.reportValidity() && validNumber(stroke)));
+  const validateDimensions = () => {
+    const fields = isResizableAnnotation(kind) ? [width, height, stroke, transparency]
+      : kind === 'arrow' ? [size, stroke] : [size];
+    return fields.every(input => input.reportValidity() && validNumber(input));
+  };
   const edit = () => {
     const item = selected();
     if (!item) return;
     item.color = color.value;
-    if (validNumber(size)) item.size = size.valueAsNumber;
+    if (isResizableAnnotation(kind)) {
+      if (validNumber(width)) item.width = width.valueAsNumber;
+      if (validNumber(height)) item.height = height.valueAsNumber;
+      item.fillEnabled = fillEnabled.checked;
+      item.fillColor = fillColor.value;
+      if (validNumber(transparency)) item.fillOpacity = 100 - transparency.valueAsNumber;
+    } else if (validNumber(size)) item.size = size.valueAsNumber;
     if (kind !== 'text' && validNumber(stroke)) item.strokeWidth = stroke.valueAsNumber;
     if (item.kind === 'text' && text.value.trim()) {
       item.text = text.value.trim();
@@ -1449,7 +1497,8 @@ function setupMapAnnotations(card, svg, scale, state) {
     }
     redraw();
   };
-  color.oninput = size.oninput = stroke.oninput = text.oninput = edit;
+  for (const input of [color, size, width, height, stroke, text, fillColor, transparency]) input.oninput = edit;
+  fillEnabled.onchange = edit;
   rotation.oninput = () => {
     updatePreviews();
     const item = selected();
@@ -1494,13 +1543,32 @@ function setupMapAnnotations(card, svg, scale, state) {
     item.position = item.position.map((value, axis) => value + offset[axis]);
     if (item.end) item.end = item.end.map((value, axis) => value + offset[axis]);
   };
+  const resizedShape = ({item, corner:[sideX, sideY]}, dx, dy) => {
+    const radians = (item.rotation ?? 0) * Math.PI / 180;
+    const cos = Math.cos(radians), sin = Math.sin(radians);
+    const localX = dx * cos + dy * sin, localY = -dx * sin + dy * cos;
+    const oldWidth = item.width ?? item.size;
+    const oldHeight = item.height ?? (item.kind === 'rectangle' ? item.size * .7 : item.size);
+    const newWidth = Math.max(1, oldWidth + localX * sideX);
+    const newHeight = Math.max(1, oldHeight + localY * sideY);
+    const shiftX = (newWidth - oldWidth) * sideX / 2, shiftY = (newHeight - oldHeight) * sideY / 2;
+    return {...item, width:newWidth, height:newHeight, position:[
+      item.position[0] + (shiftX * cos - shiftY * sin) / scale,
+      item.position[1] + (shiftX * sin + shiftY * cos) / scale
+    ]};
+  };
   const finishDrag = commit => {
     if (!drag) return;
-    const {item, offset, pointerId} = drag;
+    const {item, offset, pointerId, preview} = drag;
     drag = null;
     if (svg.hasPointerCapture(pointerId)) svg.releasePointerCapture(pointerId);
     svg.classList.remove('is-dragging-annotation');
-    if (commit && offset.some(Boolean)) {
+    if (commit && preview) {
+      Object.assign(item, preview);
+      width.value = item.width;
+      height.value = item.height;
+      status.textContent = '가로와 세로 크기를 변경했습니다.';
+    } else if (commit && offset.some(Boolean)) {
       translate(item, offset);
       status.textContent = '위치를 변경했습니다.';
     }
@@ -1513,11 +1581,13 @@ function setupMapAnnotations(card, svg, scale, state) {
     const point = mapPoint(event);
     if (!point) return;
     const item = state.items.find(candidate => candidate.id === Number(hit.dataset.annotation));
+    const handle = event.target.closest('[data-resize-x]');
+    const corner = handle ? [Number(handle.dataset.resizeX), Number(handle.dataset.resizeY)] : null;
     event.preventDefault();
     svg.focus({preventScroll:true});
     select(item);
     const node = layer.querySelector('[data-selected-annotation]');
-    drag = {item, node, point, pointerId:event.pointerId, transform:node.getAttribute('transform') ?? '', offset:[0, 0]};
+    drag = {item, node, point, corner, pointerId:event.pointerId, transform:node.getAttribute('transform') ?? '', offset:[0, 0]};
     svg.setPointerCapture(event.pointerId);
   });
   const updateDragOffset = event => {
@@ -1526,13 +1596,19 @@ function setupMapAnnotations(card, svg, scale, state) {
     if (!point) return false;
     const dx = point.x - drag.point.x, dy = point.y - drag.point.y;
     const moved = Math.hypot(dx, dy) >= 2 || svg.classList.contains('is-dragging-annotation');
-    if (moved) drag.offset = translation(drag.item, dx / scale, dy / scale);
+    if (moved) {
+      if (drag.corner) drag.preview = resizedShape(drag, dx, dy);
+      else drag.offset = translation(drag.item, dx / scale, dy / scale);
+    }
     return moved;
   };
   svg.addEventListener('pointermove', event => {
     if (!updateDragOffset(event)) return;
-    const [x, y] = drag.offset;
-    drag.node.setAttribute('transform', 'translate(' + x * scale + ' ' + y * scale + ') ' + drag.transform);
+    if (drag.preview) redraw(drag.preview);
+    else {
+      const [x, y] = drag.offset;
+      drag.node.setAttribute('transform', 'translate(' + x * scale + ' ' + y * scale + ') ' + drag.transform);
+    }
     svg.classList.add('is-dragging-annotation');
   });
   svg.addEventListener('pointerup', event => {
@@ -1585,7 +1661,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       camera = viewCamera;
       controls.disabled = !canEdit;
       hint.textContent = canEdit
-        ? '도형을 고르고 지도에 배치하세요. 배치한 요소는 끌어서 옮길 수 있습니다.'
+        ? '도형은 몸체를 끌어 옮기고, 선택한 도형의 네모 손잡이를 끌어 가로·세로 크기를 바꾸세요.'
         : '도형과 텍스트는 경계 그리기를 마친 뒤 2D 보기에서 편집할 수 있습니다.';
       if (!canEdit) setAction(null);
       redraw();
@@ -1619,6 +1695,10 @@ function setupMapAnnotations(card, svg, scale, state) {
         text: kind === 'text' ? text.value.trim() : '', explodedPlane: plane.value,
         strokeWidth: kind === 'text' ? undefined : stroke.valueAsNumber
       };
+      if (isResizableAnnotation(kind)) {
+        Object.assign(item, {size:width.valueAsNumber, width:width.valueAsNumber, height:height.valueAsNumber,
+          fillEnabled:fillEnabled.checked, fillColor:fillColor.value, fillOpacity:100 - transparency.valueAsNumber});
+      }
       state.items.push(item);
       refreshList();
       select(item);
@@ -1739,11 +1819,20 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <label>분해도 표시 층 <select data-annotation-plane></select></label>
           <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
           <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
-          <label>크기 <input type="number" min="8" step="any" value="20" data-annotation-size required></label>
+          <label data-annotation-size-label>크기 <input type="number" min="8" step="any" value="20" data-annotation-size required></label>
           <label data-annotation-stroke-label>선 두께
             <input type="number" min="0.1" step="any" value="2.5" data-annotation-stroke required>
           </label>
           <button type="button" data-annotation-remove disabled>삭제</button>
+        </div>
+        <div class="annotation-row" data-annotation-shape-controls hidden>
+          <label>가로 <input type="number" min="1" step="any" value="20" data-annotation-width required></label>
+          <label>세로 <input type="number" min="1" step="any" value="20" data-annotation-height required></label>
+          <label class="annotation-fill-toggle"><input type="checkbox" data-annotation-fill-enabled> 채우기</label>
+          <label>채우기 색 <input type="color" value="#b83f32" data-annotation-fill-color></label>
+          <label>채우기 투명도 (%)
+            <input type="number" min="0" max="100" step="any" value="65" data-annotation-transparency required>
+          </label>
         </div>
       </fieldset>
       <p class="annotation-status" data-annotation-status role="status"></p>
