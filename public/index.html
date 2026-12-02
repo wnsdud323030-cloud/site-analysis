@@ -73,6 +73,13 @@
 .site-overview dt{font-size:13px;color:#445e51}
 .site-overview dd{margin:2px 0 0;font-weight:600;font-variant-numeric:tabular-nums}
 .site-overview small{display:block;margin-top:10px}
+.site-ratios{margin-top:8px;font-size:14px}
+.site-ratios summary{cursor:pointer;font-weight:600}
+.site-ratios form{align-items:end;flex-wrap:wrap;margin-top:8px}
+.site-ratios label{display:grid;gap:3px}
+.site-ratios input{width:120px;padding:5px 8px}
+.site-ratios button{padding:5px 10px}
+.site-ratios-feedback{min-height:1.55em;margin:4px 0 0}
 .parcel-settings{margin:0 0 16px;padding:10px 14px;background:#fff;border:1px solid #becac0;border-radius:8px}
 .parcel-settings summary{cursor:pointer;font-weight:600}
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
@@ -94,7 +101,19 @@
         <div><dt>검색 중심 좌표</dt><dd data-overview="coordinates"></dd></div>
         <div><dt>중심점 필지 면적</dt><dd data-overview="parcel" aria-live="polite"></dd></div>
         <div><dt>중심점 용도지역 분류</dt><dd data-overview="zoning" aria-live="polite"></dd></div>
+        <div><dt>건폐율 상한</dt><dd data-overview="coverage"></dd></div>
+        <div><dt>용적률 상한</dt><dd data-overview="floorRatio"></dd></div>
       </dl>
+      <details class="site-ratios">
+        <summary>건폐율·용적률 기준 입력</summary>
+        <small><a href="https://www.eum.go.kr/web/ar/lu/luLandDet.jsp" target="_blank" rel="noopener">토지이음에서 확인</a>한 상한을 %로 입력하세요. 입력값은 이 브라우저에 주소별로 저장됩니다.</small>
+        <form class="site-ratios-form">
+          <label>건폐율 (%) <input name="coverage" type="number" min="0" max="100" step="any" inputmode="decimal"></label>
+          <label>용적률 (%) <input name="floorRatio" type="number" min="0" step="any" inputmode="decimal"></label>
+          <button type="submit">기준 저장</button>
+        </form>
+        <p class="site-ratios-feedback" role="status"></p>
+      </details>
       <small data-overview="note"></small>
     </section>
     <section class="site-overview-group" aria-labelledby="overview-area-heading">
@@ -130,6 +149,48 @@ const siteOverview = document.querySelector('#site-overview');
 const overviewFields = Object.fromEntries([...siteOverview.querySelectorAll('[data-overview]')]
  .map(element => [element.dataset.overview, element]));
 let overviewRevision = 0;
+const siteRatioForm = siteOverview.querySelector('.site-ratios-form');
+const siteRatioInputs = Array.from(siteRatioForm.querySelectorAll('input'));
+const siteRatioFeedback = siteOverview.querySelector('.site-ratios-feedback');
+const sessionSiteRatios = new Map();
+let activeSiteRatioAddress;
+
+function readSiteRatios(address) {
+ if (sessionSiteRatios.has(address)) return sessionSiteRatios.get(address);
+ try {
+  const data = JSON.parse(localStorage.getItem('site-analyst:ratios:' + address));
+  return data && typeof data === 'object' ? data : {};
+ } catch {
+  return {};
+ }
+}
+
+function displaySiteRatios(values) {
+ for (const input of siteRatioInputs) {
+  const ratio = values[input.name];
+  const valid = Number.isFinite(ratio) && ratio >= 0 && (input.name !== 'coverage' || ratio <= 100);
+  input.value = valid ? ratio : '';
+  overviewFields[input.name].textContent = valid
+   ? ratio.toLocaleString('ko-KR', {maximumFractionDigits:3}) + '% (직접 입력)'
+   : '기준 확인 필요';
+ }
+}
+
+siteRatioForm.onsubmit = event => {
+ event.preventDefault();
+ if (!activeSiteRatioAddress || !siteRatioForm.reportValidity()) return;
+ const values = Object.fromEntries(siteRatioInputs.map(input => [
+  input.name, input.value === '' ? null : input.valueAsNumber
+ ]));
+ sessionSiteRatios.set(activeSiteRatioAddress, values);
+ displaySiteRatios(values);
+ try {
+  localStorage.setItem('site-analyst:ratios:' + activeSiteRatioAddress, JSON.stringify(values));
+  siteRatioFeedback.textContent = '대상 대지의 기준을 저장했습니다.';
+ } catch {
+  siteRatioFeedback.textContent = '이 페이지에 기준을 적용했습니다. 브라우저 저장은 사용할 수 없습니다.';
+ }
+};
 const addressInput = document.querySelector('#address');
 const radiusInput = document.querySelector('#radius');
 const sampleRadius = 300;
@@ -1991,6 +2052,11 @@ function renderSiteOverview(address, origin, radius, parcelData, buildingCount, 
  const revision = ++overviewRevision;
  const number = value => value.toLocaleString('ko-KR');
  overviewFields.address.textContent = address;
+ if (activeSiteRatioAddress !== address) {
+  activeSiteRatioAddress = address;
+  displaySiteRatios(readSiteRatios(address));
+  siteRatioFeedback.textContent = '';
+ }
  overviewFields.radius.textContent = number(radius) + ' m';
  overviewFields.coordinates.textContent = origin[1].toFixed(6) + '° N · ' + origin[0].toFixed(6) + '° E';
  overviewFields.buildings.textContent = number(buildingCount) + '동';
