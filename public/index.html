@@ -26,6 +26,16 @@
 .editor-status{min-height:1.55em;margin:0 0 8px;font-size:14px}
 .editor-map{display:block;width:100%;max-width:740px;margin:auto;border:1px solid #becac0;border-radius:6px}
 .editor-map.is-drawing{cursor:crosshair}
+.editor-map[hidden],.exploded-controls[hidden]{display:none}
+.exploded-controls{margin:10px 0;padding:10px 12px;border:1px solid #becac0;border-radius:6px}
+.exploded-controls ol{padding-left:26px;margin:8px 0}
+.exploded-controls li{padding:3px 0}
+.exploded-row,.exploded-add{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.exploded-row span{flex:1 0 145px}
+.exploded-row button,.exploded-add button{min-height:32px}
+.exploded-add select{font:inherit;max-width:100%;padding:4px 7px}
+.exploded-controls p{margin:3px 0 0;font-size:14px}
+.editor-exploded{max-width:610px}
 .map-view-controls{display:inline-flex;gap:4px}
 .map-view-controls button[aria-pressed="true"]{background:#214e40;color:white}
 .axonometric-note{display:block;margin:4px 0 8px}
@@ -876,9 +886,10 @@ function darkerMapColor(color, light) {
     Math.round(parseInt(channel, 16) * light).toString(16).padStart(2, '0')).join('');
 }
 
-function axonometricBuildingMarkup(buildings, colors) {
-  const projected = ([x, y]) => [x, y * axonometricDepth];
-  return buildings.map(({key, rings, height}) => {
+function axonometricBuildingMarkup(buildings, colors, depth = axonometricDepth, heightFactor = 1) {
+  const projected = ([x, y]) => [x, y * depth];
+  return buildings.map(({key, rings, height: baseHeight}) => {
+    const height = baseHeight * heightFactor;
     const color = colors.get(key) ?? layerColorDefaults.buildings;
     const walls = [];
     const sideA = darkerMapColor(color, .65), sideB = darkerMapColor(color, .80);
@@ -941,6 +952,77 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings) {
   target.append(overlay);
 }
 
+
+const explodedLayerLabels = {
+  ...analysisLabels,
+  base: '기본 지도 · 3D',
+  green: '녹지',
+  water: '수공간',
+  parcels: '대지 경계'
+};
+const explodedLayers = ['levels', 'roads', 'water', 'green', 'parcels', 'base'];
+const explodedDepth = .36;
+const explodedBuildingModes = new Set(['base', 'levels', 'facilities']);
+let showExploded = false;
+
+function explodedLayout(modes) {
+  let y = 0;
+  const planes = modes.map((mode, index) => {
+    if (index > 0) y += explodedBuildingModes.has(mode) ? 306 : 228;
+    return {mode, y};
+  });
+  return {planes, bottom: (planes.at(-1)?.y ?? 0) + 150};
+}
+
+function explodedLayerMarkup({mode, y}, plan, theme, result, buildings) {
+  const pt = key => {
+    const node = plan.querySelector('[data-map-layer="' + key + '"]');
+    if (!node) return '';
+    const copy = node.cloneNode(true);
+    copy.removeAttribute('display');
+    copy.removeAttribute('opacity');
+    return copy.outerHTML;
+  };
+  const roads = markup => '<g fill="none" stroke-linecap="round">' + markup + '</g>';
+  let ground = '';
+  let marker = '';
+  if (mode === 'base') ground = pt('green') + pt('water') + roads(theme.roads);
+  if (['green', 'water', 'parcels'].includes(mode)) ground = pt(mode);
+  if (mode === 'roads') ground = roads(theme.roads);
+  if (mode === 'transit') marker = theme.points;
+  if (mode === 'density') ground = theme.underlay;
+  if (result?.markup) ground = result.markup;
+
+  let solids = '';
+  if (explodedBuildingModes.has(mode)) {
+    const colors = new Map();
+    const source = document.createElementNS(svgNamespace, 'g');
+    source.innerHTML = theme.buildings;
+    for (const path of source.querySelectorAll('g[fill] > path')) {
+      const group = path.parentElement;
+      colors.set(path.getAttribute('d'), mapColorOverrides.get(group.getAttribute('data-color-fill')) ?? group.getAttribute('fill'));
+    }
+    solids = '<g class="stack-buildings">' + axonometricBuildingMarkup(buildings, colors, explodedDepth, .56) + '</g>';
+  }
+
+  const point = pt('center');
+  const ink = layerColorDefaults.background;
+  const note = result?.unavailable ? '자료 없음' : mode === 'sunlight' ? sunlightDate : '';
+  const categories = result?.bands ?? (mode === 'sunlight' ? sunlightBands : theme?.bands ?? []);
+  const legend = categories.map(([label, color], index) =>
+    '<rect x="318" y="' + (index * 16 + 4) + '" width="9" height="8" fill="' + color + '"' +
+      colorAttributes(mode + '/' + label) + '/><text x="333" y="' + (index * 16 + 12) + '" font-size="11">' + label + '</text>').join('');
+  const titleY = categories.length >= 6 ? -20 : -13;
+  return '<g class="exploded-plane" data-exploded-plane="' + mode + '" transform="translate(0 ' + y + ')" font-family="sans-serif" fill="#214e40">' +
+    '<ellipse rx="' + mapRadius + '" ry="' + (mapRadius * explodedDepth) + '" cy="4" fill="#d2d8d5"/>' +
+    '<g transform="scale(1 ' + explodedDepth + ')"><circle r="' + mapRadius + '" fill="' + ink +
+    '" stroke="#aab7ad" stroke-width="1.2" data-color-fill="layer/background"/>' +
+    '<g clip-path="url(#exploded-extent)">' + ground + '</g></g>' + solids +
+    '<g transform="scale(1 ' + explodedDepth + ')">' + point + marker + '</g>' +
+    '<text x="318" y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
+    (note ? '<text x="318" y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g>';
+}
+
 function renderBoundaryEditor(address, analysisData, landscape, parcels, radius, state, useOfficialBuildings) {
   const card = document.createElement('article');
   card.className = 'editor';
@@ -962,6 +1044,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <div class="map-view-controls" role="group" aria-label="지도 보기">
         <button type="button" data-map-view="plan" aria-pressed="true">2D 보기</button>
         <button type="button" data-map-view="axonometric" aria-pressed="false">3D 보기</button>
+        <button type="button" data-map-view="exploded" aria-pressed="false">분해도 보기</button>
       </div>
     </div>
     <small class="axonometric-note" hidden>건물 높이는 층당 3m, 층수 정보가 없으면 6m로 추정합니다. 높이는 화면에 맞춰 줄어들 수 있습니다.</small>
@@ -984,6 +1067,16 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       </fieldset>
       <button type="button" data-reset-colors>기본 색상으로</button>
     </details>
+    <section class="exploded-controls" aria-label="분해도 구성" hidden>
+      <div class="exploded-add">
+        <label for="exploded-choice">추가할 주제·레이어</label>
+        <select id="exploded-choice"></select>
+        <button type="button" data-add-plane>추가</button>
+      </div>
+      <p>목록 순서대로 위에서 아래로 쌓입니다.</p>
+      <ol data-plane-order></ol>
+      <p data-stack-status role="status"></p>
+    </section>
     <p class="editor-status" role="status"></p>
     <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="${-minMapHalfWidth} ${mapFrameTop} ${minMapHalfWidth * 2} ${mapFrameBottom - mapFrameTop}" aria-label="대지분석 지도">
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
@@ -1014,6 +1107,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
       </g>
     </svg>
+    <svg class="editor-map editor-exploded" xmlns="http://www.w3.org/2000/svg" aria-label="대지분석 분해도" hidden></svg>
     <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치 점은 검색한 주소를 나타냅니다.</details>`;
 
   const svg = card.querySelector('svg');
@@ -1031,14 +1125,30 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const planButton = card.querySelector('[data-map-view="plan"]');
   const axonometricButton = card.querySelector('[data-map-view="axonometric"]');
   const axonometricNote = card.querySelector('.axonometric-note');
+  const explodedButton = card.querySelector('[data-map-view="exploded"]');
+  const explodedSvg = card.querySelector('.editor-exploded');
+  const explodedControls = card.querySelector('.exploded-controls');
+  const explodedChoice = card.querySelector('#exploded-choice');
+  const addPlane = card.querySelector('[data-add-plane]');
+  const orderList = card.querySelector('[data-plane-order]');
+  const stackStatus = card.querySelector('[data-stack-status]');
   let axonometricBuildings;
+  let stackRevision = 0;
+  let stackReady = false;
 
   planButton.onclick = () => {
     showAxonometric = false;
+    showExploded = false;
     update();
   };
   axonometricButton.onclick = () => {
     showAxonometric = true;
+    showExploded = false;
+    update();
+  };
+  explodedButton.onclick = () => {
+    showAxonometric = false;
+    showExploded = true;
     update();
   };
 
@@ -1201,11 +1311,121 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     };
   }
 
+
+  function updateStackControls() {
+    const previous = explodedChoice.value;
+    const choices = Object.entries(explodedLayerLabels).filter(([key]) => !explodedLayers.includes(key));
+    explodedChoice.replaceChildren(...choices.map(([key, label]) => new Option(label, key)));
+    if (choices.some(([key]) => key === previous)) explodedChoice.value = previous;
+    explodedChoice.disabled = addPlane.disabled = choices.length === 0;
+    orderList.replaceChildren(...explodedLayers.map((mode, index) => {
+      const li = document.createElement('li');
+      const row = document.createElement('div');
+      row.className = 'exploded-row';
+      const label = document.createElement('span');
+      label.textContent = explodedLayerLabels[mode];
+      row.append(label);
+      for (const [action, text, disabled] of [
+        ['up', '위로', index === 0], ['down', '아래로', index === explodedLayers.length - 1], ['remove', '제거', false]
+      ]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = text;
+        button.dataset.stackAction = action;
+        button.dataset.stackLayer = mode;
+        button.setAttribute('aria-label', explodedLayerLabels[mode] + ' ' + text);
+        button.disabled = disabled;
+        row.append(button);
+      }
+      li.append(row);
+      return li;
+    }));
+  }
+
+  addPlane.onclick = () => {
+    if (!explodedChoice.value || explodedLayers.includes(explodedChoice.value)) return;
+    explodedLayers.push(explodedChoice.value);
+    updateStackControls();
+    update();
+  };
+  orderList.onclick = event => {
+    const button = event.target.closest('[data-stack-action]');
+    if (!button) return;
+    const index = explodedLayers.indexOf(button.dataset.stackLayer);
+    const action = button.dataset.stackAction;
+    if (index < 0) return;
+    if (action === 'remove') explodedLayers.splice(index, 1);
+    else {
+      const next = index + (action === 'up' ? -1 : 1);
+      if (next < 0 || next >= explodedLayers.length) return;
+      [explodedLayers[index], explodedLayers[next]] = [explodedLayers[next], explodedLayers[index]];
+    }
+    updateStackControls();
+    const moved = [...orderList.querySelectorAll('[data-stack-layer]')].find(control =>
+      control.dataset.stackLayer === button.dataset.stackLayer && control.dataset.stackAction === action);
+    if (moved && !moved.disabled) moved.focus();
+    update();
+  };
+  updateStackControls();
+
+  async function updateExplodedMap() {
+    const revision = ++stackRevision;
+    const modes = [...explodedLayers];
+    stackReady = false;
+    if (!modes.length) {
+      explodedSvg.replaceChildren();
+      explodedSvg.setAttribute('hidden', '');
+      stackStatus.textContent = '위에서 주제나 레이어를 추가하세요.';
+      return;
+    }
+    explodedSvg.removeAttribute('hidden');
+    stackStatus.textContent = '분해도를 만드는 중입니다…';
+    const results = new Map(await Promise.all(modes.filter(mode => mode === 'zoning' || mode === 'contours').map(async mode => {
+      try { return [mode, await analysisSurface(mode, analysisData.origin, radius)]; }
+      catch { return [mode, {unavailable: true}]; }
+    })));
+    if (revision !== stackRevision || !showExploded || !card.isConnected) return;
+
+    if (modes.includes('sunlight')) results.set('sunlight', sunlightSurface(analysisData, radius, sunlightDate));
+    if (modes.includes('parcels') && !parcels.layer) results.set('parcels', {unavailable: true});
+    const {planes, bottom} = explodedLayout(modes);
+    if (modes.some(mode => explodedBuildingModes.has(mode))) {
+      axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
+    }
+    const thematic = new Set(Object.keys(analysisLabels));
+    const title = '<title>대지분석 분해도</title>';
+    const left = -325, top = -210, width = 830, height = bottom - top;
+    const frame = '<rect x="' + left + '" y="' + top + '" width="' + width + '" height="' + height + '" fill="#fff"/>';
+    const guide = '<path d="M-205 0V' + planes.at(-1).y + 'M205 0V' + planes.at(-1).y +
+      '" fill="none" stroke="#acb5af" stroke-width="1.2" stroke-dasharray="5 5"/>';
+    const compass = '<text x="474" y="-174" fill="#214e40" font-family="sans-serif" font-size="15" text-anchor="end">↑ N</text>';
+    const scale = '<g fill="#214e40" font-family="sans-serif">' + scaleBar(radius, 474, bottom - 42, '#214e40') + '</g>';
+    let credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
+    if (useOfficialBuildings && modes.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
+    if (parcels.credit && modes.includes('parcels')) credits.push(parcels.credit);
+    const creditsMarkup = credits.map((credit, index) => '<text x="-299" y="' + (bottom - 30 + index * 10) +
+      '" font-size="9" fill="#214e40" font-family="sans-serif">' + credit + '</text>').join('');
+    explodedSvg.setAttribute('viewBox', [left, top, width, height].join(' '));
+    explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
+      frame + guide + compass + planes.map(plane => explodedLayerMarkup(
+        plane, plan, thematic.has(plane.mode) ? themeLayer(plane.mode, analysisData, radius) : null,
+        results.get(plane.mode), axonometricBuildings
+      )).join('') + scale + creditsMarkup;
+    applyMapColors(explodedSvg);
+    const unavailable = [...results].filter(([, result]) => result.unavailable).map(([mode]) => explodedLayerLabels[mode]);
+    stackStatus.textContent = unavailable.length ? '자료 없음 · ' + unavailable.join(', ') : '';
+    stackReady = true;
+    save.disabled = false;
+  }
+
   function update() {
+    const { drawing, closed } = state;
+    const showStack = showExploded && !drawing;
+    svg.toggleAttribute('hidden', showStack);
     const visibleLayerRows = Array.from(layerLegend.querySelectorAll('[data-map-layer]:not([display="none"])'));
     layerLegend.style.display = visibleLayerRows.length ? '' : 'none';
     visibleLayerRows.forEach((row, index) => row.setAttribute('transform', 'translate(0 ' + (33 + index * 17) + ')'));
-    if (svg.isConnected) {
+    if (svg.isConnected && !showStack) {
       const upperBox = legend.childElementCount && legend.getAttribute('display') !== 'none' ? legend.getBBox() : null;
       const lowerBox = visibleLayerRows.length ? layerLegend.getBBox() : null;
       const upperY = mapFrameTop + mapFrameInset - (upperBox?.y ?? 0);
@@ -1226,7 +1446,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       paper.setAttribute('x', -halfWidth);
       paper.setAttribute('width', width);
     }
-    const { drawing, closed } = state;
     const displayedPoints = points.map(([x, y]) => [x * unitsPerMetre, y * unitsPerMetre]);
     const beyondRadius = points.some(([x, y]) => Math.hypot(x, y) > radius + 1e-8);
     boundary.setAttribute('d', points.length ? pathData(displayedPoints) + (closed ? ' Z' : '') : '');
@@ -1243,10 +1462,15 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       }
     }
     const show3D = showAxonometric && !drawing;
+    explodedControls.hidden = !showStack;
+    explodedSvg.toggleAttribute('hidden', !showStack || !explodedLayers.length);
+    dateInput.parentElement.hidden = select.value !== 'sunlight' && !(showStack && explodedLayers.includes('sunlight'));
+    explodedButton.setAttribute('aria-pressed', showStack);
+    explodedButton.disabled = drawing;
     plan.setAttribute('display', show3D ? 'none' : 'inline');
     axonometric.setAttribute('display', show3D ? 'inline' : 'none');
     svg.setAttribute('aria-label', show3D ? '3D 대지분석 지도' : '대지분석 지도');
-    planButton.setAttribute('aria-pressed', !show3D);
+    planButton.setAttribute('aria-pressed', !show3D && !showStack);
     axonometricButton.setAttribute('aria-pressed', show3D);
     axonometricButton.disabled = drawing;
     axonometricNote.hidden = !show3D;
@@ -1261,7 +1485,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     undo.disabled = !drawing || !points.length;
     finish.disabled = !drawing || points.length < 3 || beyondRadius;
     reset.disabled = !points.length;
-    save.disabled = loadingSurface || (editorVisibility.boundary && (beyondRadius || (drawing && points.length > 0)));
+    save.disabled = showStack || loadingSurface || (editorVisibility.boundary && (beyondRadius || (drawing && points.length > 0)));
+    if (showStack && card.isConnected) void updateExplodedMap();
     status.textContent = beyondRadius ? '경계 일부가 지도 밖에 있습니다. 반경을 늘리거나 경계를 다시 그리세요.'
       : closed ? '대지 경계가 완성됐습니다. SVG로 저장할 수 있습니다.'
       : drawing ? '지도에서 대지 모서리를 순서대로 클릭하세요. 현재 ' + points.length + '점'
@@ -1270,6 +1495,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
   start.onclick = () => {
     showAxonometric = false;
+    showExploded = false;
     const toggle = card.querySelector('[data-layer-toggle="boundary"]');
     toggle.checked = true;
     toggle.onchange();
@@ -1309,6 +1535,20 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     update();
   });
   save.onclick = async () => {
+    if (showExploded) {
+      if (!stackReady) return;
+      const copy = explodedSvg.cloneNode(true);
+      const {width, height} = explodedSvg.viewBox.baseVal;
+      copy.removeAttribute('class');
+      copy.setAttribute('width', width);
+      copy.setAttribute('height', height);
+      try {
+        await downloadMapSvg(copy, address + '_' + radius + 'm_분해도', useOfficialBuildings);
+      } catch {
+        stackStatus.textContent = 'SVG 저장에 실패했습니다. 다시 시도하세요.';
+      }
+      return;
+    }
     const copy = svg.cloneNode(true);
     copy.removeAttribute('class');
     const savedIn3D = axonometric.getAttribute('display') !== 'none';
@@ -1352,11 +1592,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
 async function downloadMapSvg(svg, name, renderOfficialBuildings) {
  const serializer = new XMLSerializer();
- const buildingLayer = svg.querySelector('.editor-buildings, .building-layer');
- if (renderOfficialBuildings && buildingLayer) {
+ if (renderOfficialBuildings) for (const buildingLayer of svg.querySelectorAll('.editor-buildings, .building-layer, .stack-buildings')) {
   // Save a map image for this source without embedding its original vector outlines.
   const drawing = document.createElementNS(svgNamespace, 'svg');
-  const viewBox = svg.getAttribute('viewBox');
+  const viewBox = buildingLayer.classList.contains('stack-buildings') ? '-310 -190 620 310' : svg.getAttribute('viewBox');
   const [x, y, width, height] = viewBox.trim().split(/\s+/).map(Number);
   drawing.setAttribute('viewBox', viewBox);
   drawing.setAttribute('width', width * 3);
