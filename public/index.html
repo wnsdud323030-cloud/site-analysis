@@ -25,7 +25,6 @@
 .editor-layers input{accent-color:#214e40}
 .editor-status{min-height:1.55em;margin:0 0 8px;font-size:14px}
 .editor-map{display:block;width:100%;max-width:740px;margin:auto;border:1px solid #becac0;border-radius:6px}
-.editor-map.has-legend-sidebar{max-width:915px}
 .editor-map.is-drawing{cursor:crosshair}
 .editor details{margin-top:12px;font-size:14px}
 .parcel-settings{margin:0 0 16px;padding:10px 14px;background:#fff;border:1px solid #becac0;border-radius:8px}
@@ -244,7 +243,7 @@ function createDensity(features, radius) {
 
 
 const legendPanelWidth = 136;
-const legendGutterWidth = 156;
+const legendLeft = -305;
 
 function analysisLegend(title, bands, source = '') {
   if (!bands.length) return '';
@@ -252,7 +251,7 @@ function analysisLegend(title, bands, source = '') {
   const metadata = sourceLines.map((line, index) =>
     '<text x="10" y="' + (32 + index * 13) + '" font-size="10" fill="#53675d">' + line + '</text>').join('');
   const firstRow = 34 + sourceLines.length * 13;
-  const rowHeight = 17;
+  const rowHeight = bands.length > 20 ? 13 : 17;
   const mark = bands.map(([label, color], index) => {
     const y = firstRow + index * rowHeight;
     return '<rect x="10" y="' + (y - 8) + '" width="11" height="8" rx="1.5" fill="' + color +
@@ -260,7 +259,7 @@ function analysisLegend(title, bands, source = '') {
   }).join('');
   const height = firstRow + (bands.length - 1) * rowHeight + 10;
   return '<rect width="' + legendPanelWidth + '" height="' + height +
-    '" rx="5" fill="#f6f8f6" stroke="#dce4de"/>' +
+    '" rx="5" fill="#f6f8f6" fill-opacity=".94" stroke="#dce4de"/>' +
     '<text x="10" y="18" font-size="13" font-weight="bold">' + title + '</text>' + metadata + mark;
 }
 
@@ -274,7 +273,7 @@ function mapLayerLegend(hasParcelBoundaries) {
   const rows = entries.map(([layer, symbol]) =>
     '<g data-map-layer="' + layer + '"' + (layer === 'boundary' ? '' : ' data-background-legend=""') + '>' +
     symbol + '<text x="27" font-size="11">' + editorLayerLabels[layer] + '</text></g>').join('');
-  return '<rect width="' + legendPanelWidth + '" rx="5" fill="#f6f8f6" stroke="#dce4de"/>' +
+  return '<rect width="' + legendPanelWidth + '" rx="5" fill="#f6f8f6" fill-opacity=".94" stroke="#dce4de"/>' +
     '<text x="10" y="18" font-size="13" font-weight="bold">지도 레이어</text>' + rows;
 }
 
@@ -751,7 +750,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="-330 -332 660 718" aria-label="대지분석 지도">
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
       <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
-      <rect class="map-paper" x="-330" y="-332" width="660" height="718" fill="#fff"/>
+      <rect x="-330" y="-332" width="660" height="718" fill="#fff"/>
       <circle r="300" fill="#f4f5f1" stroke="#aab7ad"/>
       <g clip-path="url(#editor-extent)">
         ${landscape}
@@ -769,7 +768,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       </g>
       <g fill="#214e40" font-family="sans-serif">
         <text x="290" y="-296" font-size="16">↑ N</text>
-        <g class="analysis-legend" transform="translate(${-305 - legendGutterWidth} -312)"></g>
+        <g class="analysis-legend" transform="translate(${legendLeft} -312)"></g>
         ${scaleBar(radius, -305, 322, '#214e40')}
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
         <g class="map-credits">
@@ -805,8 +804,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
   const layerLegend = svg.querySelector('.map-layer-legend');
-  const paper = svg.querySelector('.map-paper');
-  let mapWidth = 660;
 
   function updateTheme() {
     selectedAnalysis = select.value;
@@ -886,22 +883,12 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   }
 
   function update() {
-    const showAnalysisLegend = legend.childElementCount > 0 && legend.getAttribute('display') !== 'none';
     const visibleLayerRows = Array.from(layerLegend.querySelectorAll('[data-map-layer]:not([display="none"])'));
-    const hasSidebar = showAnalysisLegend || visibleLayerRows.length > 0;
-    const gutter = hasSidebar ? legendGutterWidth : 0;
-    const left = -330 - gutter;
-    mapWidth = 660 + gutter;
-    svg.classList.toggle('has-legend-sidebar', hasSidebar);
-
     const layerLegendHeight = 28 + visibleLayerRows.length * 17;
     layerLegend.style.display = visibleLayerRows.length ? '' : 'none';
-    layerLegend.setAttribute('transform', 'translate(' + (left + 25) + ' ' + (376 - layerLegendHeight) + ')');
+    layerLegend.setAttribute('transform', 'translate(' + legendLeft + ' ' + (307 - layerLegendHeight) + ')');
     layerLegend.querySelector('rect').setAttribute('height', layerLegendHeight);
     visibleLayerRows.forEach((row, index) => row.setAttribute('transform', 'translate(0 ' + (33 + index * 17) + ')'));
-    svg.setAttribute('viewBox', left + ' -332 ' + mapWidth + ' 718');
-    paper.setAttribute('x', left);
-    paper.setAttribute('width', mapWidth);
     const { drawing, closed } = state;
     const displayedPoints = points.map(([x, y]) => [x * unitsPerMetre, y * unitsPerMetre]);
     const beyondRadius = points.some(([x, y]) => Math.hypot(x, y) > radius + 1e-8);
@@ -973,7 +960,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     const copy = svg.cloneNode(true);
     copy.removeAttribute('class');
     for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
-    copy.setAttribute('width', mapWidth);
+    copy.setAttribute('width', '660');
     copy.setAttribute('height', '718');
     try {
       const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
