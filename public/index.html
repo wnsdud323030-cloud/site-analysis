@@ -172,7 +172,6 @@ const zoningBands = {
   managed: ['관리', '#ebc5a2'], agricultural: ['농림', '#ccd591'],
   conservation: ['보전', '#93c0ae'], urban: ['도시지역', '#c6c8d7']
 };
-const contourBands = [['일반 등고선', '#ad896d'], ['굵은 등고선', '#7c533f']];
 const surfaceCache = new Map();
 const densityBands = [['1–5동', '#f5dfc3'], ['6–15동', '#e9b789'], ['16–30동', '#c97853'], ['31동 이상', '#8d484e']];
 
@@ -448,62 +447,122 @@ async function sampleElevation([lon, lat], radius) {
   }));
 }
 
-function contourSegments(grid, level) {
+function elevationTriangles(grid) {
   const steps = grid.length - 1;
   const step = 2 * mapRadius / steps;
-  const paths = [];
+  const triangles = [];
+  let low = Infinity, high = -Infinity;
   for (let row = 0; row < steps; row++) {
     for (let col = 0; col < steps; col++) {
-      const a = grid[row], b = grid[row + 1];
-      const heights = [a[col], a[col + 1], b[col + 1], b[col]];
-      if (!heights.every(Number.isFinite)) continue;
-      const above = heights.map(height => height >= level);
-      const crossing = [];
       const x = -mapRadius + col * step, y = -mapRadius + row * step;
-      const corners = [[x, y], [x + step, y], [x + step, y + step], [x, y + step]];
-      for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        if (above[i] === above[j]) continue;
-        const k = (level - heights[i]) / (heights[j] - heights[i]);
-        const [ax, ay] = corners[i], [bx, by] = corners[j];
-        crossing.push([ax + (bx - ax) * k, ay + (by - ay) * k]);
-      }
-      if (crossing.length === 2) paths.push(pathData(crossing));
-      if (crossing.length === 4) {
-        const centerAbove = heights.reduce((sum, height) => sum + height, 0) / 4 >= level;
-        const pairs = centerAbove === above[0] ? [[0, 1], [2, 3]] : [[0, 3], [1, 2]];
-        for (const [a, b] of pairs) paths.push(pathData([crossing[a], crossing[b]]));
+      const nearestX = Math.max(0, x, -(x + step));
+      const nearestY = Math.max(0, y, -(y + step));
+      if (Math.hypot(nearestX, nearestY) > mapRadius) continue;
+
+      const a = [x, y, grid[row][col]];
+      const b = [x + step, y, grid[row][col + 1]];
+      const c = [x + step, y + step, grid[row + 1][col + 1]];
+      const d = [x, y + step, grid[row + 1][col]];
+      const cell = (row + col) % 2 === 0 ? [[a, b, c], [a, c, d]] : [[a, b, d], [b, c, d]];
+      for (const points of cell) {
+        const heights = points.map(point => point[2]);
+        if (!heights.every(Number.isFinite)) continue;
+        const min = Math.min(...heights), max = Math.max(...heights);
+        low = Math.min(low, min);
+        high = Math.max(high, max);
+        triangles.push({ points, min, max });
       }
     }
   }
-  return paths.join(' ');
+  return { triangles, low, high };
+}
+
+function clipElevation(points, level, keepAbove) {
+  if (!points.length) return [];
+  const result = [];
+  let a = points.at(-1);
+  let insideA = keepAbove ? a[2] >= level : a[2] <= level;
+  for (const b of points) {
+    const insideB = keepAbove ? b[2] >= level : b[2] <= level;
+    if (insideA !== insideB) {
+      const t = (level - a[2]) / (b[2] - a[2]);
+      result.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, level]);
+    }
+    if (insideB) result.push(b);
+    a = b;
+    insideA = insideB;
+  }
+  return result;
+}
+
+function elevationColor(position) {
+  const colors = [[249, 238, 207], [217, 163, 105], [116, 66, 48]];
+  const scaled = position * (colors.length - 1);
+  const index = Math.min(colors.length - 2, Math.floor(scaled));
+  const fraction = scaled - index;
+  const rgb = colors[index].map((value, channel) =>
+    Math.round(value + (colors[index + 1][channel] - value) * fraction));
+  return '#' + rgb.map(value => value.toString(16).padStart(2, '0')).join('');
+}
+
+function elevationBands(triangles, low, high) {
+  const interval = [5, 10, 20, 50, 100, 200].find(step => (high - low) / step <= 28) ?? 500;
+  const bottom = Math.floor(low / interval) * interval;
+  const count = Math.max(1, Math.ceil((high - bottom) / interval));
+  const bands = Array.from({length: count}, (_, index) => ({
+    lower: bottom + index * interval,
+    upper: bottom + (index + 1) * interval,
+    color: elevationColor(count === 1 ? 0 : index / (count - 1)),
+    paths: []
+  }));
+
+  for (const triangle of triangles) {
+    const min = Math.min(count - 1, Math.floor((triangle.min - bottom) / interval));
+    const max = Math.min(count - 1, Math.floor((triangle.max - bottom) / interval));
+    for (let index = min; index <= max; index++) {
+      const band = bands[index];
+      const above = clipElevation(triangle.points, band.lower, true);
+      const shape = clipElevation(above, band.upper, false);
+      if (shape.length >= 3) band.paths.push(pathData(shape) + ' Z');
+    }
+  }
+  return { bands, interval };
+}
+
+function elevationLegend(bands, source) {
+  const start = -305, width = 455, swatch = width / bands.length;
+  const stripes = bands.map(({lower, upper, color}, index) =>
+    '<rect x="' + (start + index * swatch).toFixed(2) + '" y="-316" width="' + swatch.toFixed(2) +
+    '" height="7" fill="' + color + '"><title>' + lower + '–' + upper + ' m</title></rect>').join('');
+  const increment = Math.max(1, Math.ceil(bands.length / 4));
+  const ticks = bands.map(({lower}, index) => [lower, index])
+    .filter(([,index]) => index % increment === 0);
+  ticks.push([bands.at(-1).upper, bands.length]);
+  const labels = ticks.map(([label, index]) => {
+    const anchor = index === 0 ? 'start' : index === bands.length ? 'end' : 'middle';
+    return '<text x="' + (start + index * swatch).toFixed(2) + '" y="-300.5" font-size="9" text-anchor="' +
+      anchor + '">' + label + 'm</text>';
+  }).join('');
+  return '<text x="-305" y="-322" font-size="12" font-weight="bold">표고 구간</text>' +
+    '<text x="306" y="-322" font-size="9.6" text-anchor="end">' + source + '</text>' + stripes + labels;
 }
 
 async function contourSurface(origin, radius) {
   let grid;
   try { grid = await sampleElevation(origin, radius); }
   catch { throw Error('지형 표고 데이터를 불러오지 못했습니다. 잠시 후 다시 분석해 주세요.'); }
-  const center = (grid.length - 1) / 2;
-  const values = grid.flatMap((row, y) =>
-    row.filter((height, x) => Number.isFinite(height) && Math.hypot(x - center, y - center) <= center));
-  if (!values.length) throw Error('이 범위의 표고 자료를 찾지 못했습니다.');
-  const low = Math.min(...values), high = Math.max(...values);
-  const interval = [5, 10, 20, 50, 100, 200].find(step => (high - low) / step <= 28) ?? 500;
-  const lines = [];
-  const start = Math.floor(low / interval) * interval + interval;
-  for (let height = start; height <= high; height += interval) {
-    const path = contourSegments(grid, height);
-    if (!path) continue;
-    const major = height % (interval * 5) === 0;
-    lines.push('<path d="' + path + '" stroke="' + contourBands[Number(major)][1] +
-      '" stroke-width="' + (major ? '1.45' : '.8') + '"><title>표고 ' + height + ' m</title></path>');
-  }
+  const {triangles, low, high} = elevationTriangles(grid);
+  if (!triangles.length) throw Error('이 범위의 표고 자료를 찾지 못했습니다.');
+  const {bands, interval} = elevationBands(triangles, low, high);
+  const zones = bands.filter(band => band.paths.length).map(({lower, upper, color, paths}) =>
+    '<path class="elevation-band" d="' + paths.join(' ') + '" fill="' + color + '" stroke="' + color +
+    '" stroke-width=".12"><title>' + lower + '–' + upper + ' m</title></path>').join('');
+  const source = 'Mapzen Terrain Tiles · SRTM / NASA';
   return {
-    markup: '<g class="contour-lines" fill="none" stroke-linecap="round">' + lines.join('') + '</g>',
-    bands: [[interval + 'm 등고선', contourBands[0][1]], [(interval * 5) + 'm 간격 굵은 선', contourBands[1][1]]],
-    source: 'Mapzen Terrain Tiles · SRTM / NASA',
-    caption: '표고 약 ' + Math.round(low) + '–' + Math.round(high) + 'm · 등고선 ' + interval + 'm 간격.' +
-      (lines.length ? ' 표고 모델을 바탕으로 계산한 참고용입니다.' : ' 이 간격의 등고선이 없는 범위입니다.')
+    markup: '<g class="elevation-bands">' + zones + '</g>',
+    legend: elevationLegend(bands, source),
+    caption: '표고 약 ' + Math.round(low) + '–' + Math.round(high) + 'm · ' + interval +
+      'm 간격으로 색을 나눴습니다. 표고 모델을 바탕으로 계산한 참고용입니다.'
   };
 }
 
@@ -551,7 +610,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <g data-map-layer="roads" data-analysis-context="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
         <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
         <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
-        <g class="analysis-contour-overlay"></g>
         <g class="analysis-points"></g>
         <circle data-map-layer="center" r="3.5" fill="#214e40" stroke="#fff" stroke-width="1.2"/>
         <g data-map-layer="boundary">
@@ -601,7 +659,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const buildingLayer = svg.querySelector('.editor-buildings');
   const underlay = svg.querySelector('.analysis-underlay');
   const surface = svg.querySelector('.analysis-surface');
-  const contours = svg.querySelector('.analysis-contour-overlay');
   let loadingSurface = false;
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
@@ -613,7 +670,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     buildingLayer.innerHTML = theme.buildings;
     underlay.innerHTML = theme.underlay;
     surface.replaceChildren();
-    contours.replaceChildren();
     pointsLayer.innerHTML = theme.points;
     legend.innerHTML = analysisLegend(analysisLabels[selectedAnalysis], theme.bands);
     legend.removeAttribute('display');
@@ -631,9 +687,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (!loadingSurface) return;
     analysisSurface(mode, analysisData.origin, radius).then(result => {
       if (!card.isConnected || select.value !== mode) return;
-      const target = mode === 'contours' ? contours : surface;
-      target.innerHTML = result.markup;
-      legend.innerHTML = analysisLegend(analysisLabels[mode], result.bands, result.source);
+      surface.innerHTML = result.markup;
+      legend.innerHTML = result.legend ?? analysisLegend(analysisLabels[mode], result.bands, result.source);
       description.textContent = result.caption;
       loadingSurface = false;
       update();
