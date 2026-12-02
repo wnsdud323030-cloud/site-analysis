@@ -27,6 +27,12 @@
 .editor-map{display:block;width:100%;max-width:740px;margin:auto;border:1px solid #becac0;border-radius:6px}
 .editor-map.is-drawing{cursor:crosshair}
 .editor details{margin-top:12px;font-size:14px}
+.color-settings{margin:8px 0 12px;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
+.color-settings summary{cursor:pointer;font-weight:600}
+.color-settings fieldset{margin:8px 0;padding:6px 10px;border:1px solid #dce4de;border-radius:5px}
+.color-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px 10px}
+.color-options label{display:flex;align-items:center;gap:6px;min-height:30px}
+.color-options input{flex:0 0 34px;width:34px;height:28px;padding:2px;cursor:pointer}
 .parcel-settings{margin:0 0 16px;padding:10px 14px;background:#fff;border:1px solid #becac0;border-radius:8px}
 .parcel-settings summary{cursor:pointer;font-weight:600}
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
@@ -93,16 +99,63 @@ const greenFill = '#c2dca9';
 const waterFill = '#b5d9ea';
 const waterStroke = '#6eabc8';
 const parcelStroke = '#8d6958';
+const baseRoadColor = '#a4ada7';
+const layerColorDefaults = {
+  buildings: '#76827b',
+  roads: baseRoadColor,
+  green: greenFill,
+  water: waterFill,
+  parcels: parcelStroke,
+  boundary: '#c54732',
+  center: '#214e40'
+};
+const mapColorOverrides = new Map();
+const originalMapColors = new WeakMap();
+
+function colorAttributes(key, paint = 'fill') {
+  if (!key) return '';
+  return paint.split(' ').map(attribute => ' data-color-' + attribute + '="' + key + '"').join('');
+}
+
+function applyMapColors(svg, key) {
+  const selector = key ? '[data-color-fill="' + CSS.escape(key) + '"],[data-color-stroke="' + CSS.escape(key) + '"]' :
+    '[data-color-fill],[data-color-stroke]';
+  for (const node of svg.querySelectorAll(selector)) {
+    if (!originalMapColors.has(node)) {
+      originalMapColors.set(node, {fill: node.getAttribute('fill'), stroke: node.getAttribute('stroke')});
+    }
+    for (const attribute of ['fill', 'stroke']) {
+      const colorKey = node.getAttribute('data-color-' + attribute);
+      if (colorKey && (!key || colorKey === key)) {
+        node.setAttribute(attribute, mapColorOverrides.get(colorKey) ?? originalMapColors.get(node)[attribute]);
+      }
+    }
+  }
+}
+
+function renderColorOptions(container, entries) {
+  container.replaceChildren();
+  for (const [key, label, defaultColor] of entries) {
+    const option = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'color';
+    input.dataset.colorOption = key;
+    input.defaultValue = defaultColor;
+    input.value = mapColorOverrides.get(key) ?? defaultColor;
+    option.append(input, label);
+    container.append(option);
+  }
+}
 const officialBuildingCredit = '건물: 행정안전부 주소기반산업지원서비스 / Esri Korea';
 const pathData = coordinates => coordinates
   .map(([x, y], index) => (index === 0 ? 'M' : 'L') + x.toFixed(2) + ' ' + y.toFixed(2))
   .join(' ');
 
-function polygonLayer(polygons, className, fill, stroke, strokeWidth) {
+function polygonLayer(polygons, className, fill, stroke, strokeWidth, colorKey, paint) {
   const paths = polygons.map(rings =>
     '<path d="' + rings.map(ring => pathData(ring) + ' Z').join(' ') + '"/>'
   ).join('');
-  return '<g class="' + className + '" fill="' + fill + '" fill-rule="evenodd" stroke="' + stroke + '" stroke-width="' + strokeWidth + '" stroke-linejoin="round">' + paths + '</g>';
+  return '<g class="' + className + '"' + colorAttributes(colorKey, paint) + ' fill="' + fill + '" fill-rule="evenodd" stroke="' + stroke + '" stroke-width="' + strokeWidth + '" stroke-linejoin="round">' + paths + '</g>';
 }
 
 function scaleBar(radius, right, y, color) {
@@ -138,6 +191,7 @@ const analysisLabels = {
 };
 let selectedAnalysis = 'base';
 let simplifyAnalysisContext = true;
+let colorSettingsOpen = false;
 
 // Keep the subject prominent while retaining enough map detail to orient the reader.
 const analysisContext = {
@@ -243,7 +297,7 @@ function createDensity(features, radius) {
   const markup = Array.from(cells.values(), ({x, y, count}) => {
     const band = count <= 5 ? 0 : count <= 15 ? 1 : count <= 30 ? 2 : 3;
     return '<rect x="' + x.toFixed(2) + '" y="' + y.toFixed(2) + '" width="' + size.toFixed(2) +
-      '" height="' + size.toFixed(2) + '" fill="' + densityBands[band][1] + '" fill-opacity=".83" stroke="#fbf6ef" stroke-width=".55"/>';
+      '" height="' + size.toFixed(2) + '" fill="' + densityBands[band][1] + '"' + colorAttributes("density/" + densityBands[band][0]) + ' fill-opacity=".83" stroke="#fbf6ef" stroke-width=".55"/>';
   }).join('');
   return { markup, total: cells.size };
 }
@@ -252,7 +306,7 @@ function createDensity(features, radius) {
 
 const legendLeft = -305;
 
-function analysisLegend(title, bands, source = '') {
+function analysisLegend(mode, title, bands, source = '') {
   if (!bands.length) return '';
   const sourceLines = source ? source.split(' · ') : [];
   const metadata = sourceLines.map((line, index) =>
@@ -262,17 +316,17 @@ function analysisLegend(title, bands, source = '') {
   const mark = bands.map(([label, color], index) => {
     const y = firstRow + index * rowHeight;
     return '<rect x="10" y="' + (y - 8) + '" width="11" height="8" rx="1.5" fill="' + color +
-      '"/><text x="27" y="' + y + '" font-size="11">' + label + '</text>';
+      '"' + colorAttributes(mode + '/' + label) + '/><text x="27" y="' + y + '" font-size="11">' + label + '</text>';
   }).join('');
   return '<text x="10" y="18" font-size="13" font-weight="bold">' + title + '</text>' + metadata + mark;
 }
 
 function mapLayerLegend(hasParcelBoundaries) {
   const entries = [
-    ['green', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + greenFill + '" stroke="#91ad76" stroke-width=".6"/>'],
-    ['water', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + waterFill + '" stroke="' + waterStroke + '" stroke-width=".6"/>'],
-    ...(hasParcelBoundaries ? [['parcels', '<path d="M10 -4h11" stroke="' + parcelStroke + '" stroke-width="1"/>']] : []),
-    ['boundary', '<path d="M10 -4h11" stroke="#c54732" stroke-width="2.5"/>']
+    ['green', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + greenFill + '" stroke="#91ad76" stroke-width=".6"' + colorAttributes('layer/green', 'fill stroke') + '/>'],
+    ['water', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + waterFill + '" stroke="' + waterStroke + '" stroke-width=".6"' + colorAttributes('layer/water', 'fill stroke') + '/>'],
+    ...(hasParcelBoundaries ? [['parcels', '<path d="M10 -4h11" stroke="' + parcelStroke + '" stroke-width="1"' + colorAttributes('layer/parcels', 'stroke') + '/>']] : []),
+    ['boundary', '<path d="M10 -4h11" stroke="' + layerColorDefaults.boundary + '" stroke-width="2.5"' + colorAttributes('layer/boundary', 'stroke') + '/>']
   ];
   const rows = entries.map(([layer, symbol]) =>
     '<g data-map-layer="' + layer + '"' + (layer === 'boundary' ? '' : ' data-background-legend=""') + '>' +
@@ -285,19 +339,21 @@ function themeLayer(mode, data, radius) {
   const buildShapes = (bands, classify) => {
     const groups = bands.map(() => []);
     for (const feature of buildings) groups[classify(feature.levels)].push(feature.rings);
-    return groups.map((rings, index) => polygonLayer(rings, 'building-band', bands[index][1], '#66766f', '.28')).join('');
+    return groups.map((rings, index) => polygonLayer(rings, 'building-band', bands[index][1], '#66766f', '.28', 'levels/' + bands[index][0])).join('');
   };
   const roadShapes = roads.map(({r, p}) => {
     const band = mode === 'roads' ? roadBands[roadBand(r)] : null;
     const wide = major.has(r.replace(/_link$/, ''));
-    const color = band?.[1] ?? (wide ? '#a4ada7' : '#c8ceca');
+    const color = band?.[1] ?? (wide ? baseRoadColor : '#c8ceca');
+    const colorKey = band ? 'roads/' + band[0] : 'layer/roads';
     const width = band?.[2] ?? (wide ? 5 : 1.7);
-    return '<path d="' + pathData(p) + '" stroke="' + color + '" stroke-width="' + width + '"/>';
+    return '<path d="' + pathData(p) + '" stroke="' + color + '" stroke-width="' + width + '"' +
+      colorAttributes(colorKey, 'stroke') + '/>';
   }).join('');
-  const baseColor = '#76827b';
+  const baseColor = layerColorDefaults.buildings;
   const layer = {
     roads: roadShapes,
-    buildings: polygonLayer(buildings.map(item => item.rings), 'building-footprints', baseColor, baseColor, '.45'),
+    buildings: polygonLayer(buildings.map(item => item.rings), 'building-footprints', baseColor, baseColor, '.45', 'layer/buildings', 'fill stroke'),
     underlay: '', points: '', bands: [], layerName: '', description: ''
   };
   if (mode === 'levels') {
@@ -309,7 +365,7 @@ function themeLayer(mode, data, radius) {
       levels === null ? limits.length : limits.findIndex(limit => levels <= limit));
 
     layer.description = '지상층수 자료 ' + known.toLocaleString('ko-KR') + ' / ' +
-      buildings.length.toLocaleString('ko-KR') + '동. 층수 미등록 건물은 회색으로 표시합니다.';
+      buildings.length.toLocaleString('ko-KR') + '동. 범례에서 층수 미등록 건물을 확인할 수 있습니다.';
   } else if (mode === 'roads') {
     layer.bands = roadBands;
     layer.layerName = 'roads';
@@ -327,7 +383,7 @@ function themeLayer(mode, data, radius) {
     layer.layerName = 'buildings';
     layer.buildings = groups.map((rings, index) => {
       const [, fill] = facilityBands[index];
-      return polygonLayer(rings, 'facility-building-band', fill, index === 4 ? '#c8cbc3' : '#fffefa', index === 4 ? '.25' : '.5');
+      return polygonLayer(rings, 'facility-building-band', fill, index === 4 ? '#c8cbc3' : '#fffefa', index === 4 ? '.25' : '.5', 'facilities/' + facilityBands[index][0]);
     }).join('');
     layer.description = '시설 용도가 확인된 건물 ' + colored.toLocaleString('ko-KR') + '동. ' +
       '건물 용도 자료와 건물 안에 등록된 시설 위치를 사용합니다.';
@@ -342,7 +398,8 @@ function themeLayer(mode, data, radius) {
     layer.bands = transitBands;
     const points = places.filter(place => place.group === mode);
     layer.points = points.map(({p: [x, y], band}) =>
-      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="4.1" fill="' + layer.bands[band][1] + '" stroke="#fff" stroke-width="1.1"/>').join('');
+      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="4.1" fill="' + layer.bands[band][1] +
+      '" stroke="#fff" stroke-width="1.1"' + colorAttributes('transit/' + layer.bands[band][0]) + '/>').join('');
     layer.description = points.length
       ? '이 범위에 OpenStreetMap에 등록된 지점 ' + points.length.toLocaleString('ko-KR') + '개를 표시합니다.'
       : '이 범위에서 OpenStreetMap에 등록된 지점을 찾지 못했습니다.';
@@ -387,8 +444,8 @@ async function zoningSurface(origin, radius) {
     if (rings.length) groups.set(zone, (groups.get(zone) ?? []).concat(rings));
   }
   const entries = Object.entries(zoningBands).filter(([zone]) => groups.has(zone));
-  const markup = entries.map(([zone, [,fill]]) =>
-    polygonLayer(groups.get(zone), 'zoning-feature', fill, '#f9f8f4', '.75')).join('');
+  const markup = entries.map(([zone, [label, fill]]) =>
+    polygonLayer(groups.get(zone), 'zoning-feature', fill, '#f9f8f4', '.75', 'zoning/' + label)).join('');
   return {
     markup: '<g fill-opacity=".84">' + markup + '</g>',
     bands: entries.map(([,band]) => band),
@@ -558,7 +615,7 @@ function elevationBands(triangles, low, high) {
 
 
 function elevationLegend(bands, source) {
-  return analysisLegend('표고 구간', bands.map(({lower, upper, color}) =>
+  return analysisLegend('contours', '표고 구간', bands.map(({lower, upper, color}) =>
     [lower + ' ~ ' + upper + ' m', color]), source);
 }
 
@@ -571,7 +628,8 @@ async function contourSurface(origin, radius) {
   const {bands, interval} = elevationBands(triangles, low, high);
   const zones = bands.filter(band => band.paths.length).map(({lower, upper, color, paths}) =>
     '<path class="elevation-band" d="' + paths.join(' ') + '" fill="' + color + '" stroke="' + color +
-    '" stroke-width=".12"><title>' + lower + '–' + upper + ' m</title></path>').join('');
+    '" stroke-width=".12"' + colorAttributes('contours/' + lower + ' ~ ' + upper + ' m', 'fill stroke') +
+    '><title>' + lower + '–' + upper + ' m</title></path>').join('');
   const source = 'Mapzen Terrain Tiles · SRTM / NASA';
   return {
     markup: '<g class="elevation-bands">' + zones + '</g>',
@@ -706,11 +764,12 @@ function sunlightSurface({origin, solarBuildings}, radius, date) {
     }
   }
   const markup = paths.map((parts, index) => parts.length ?
-    '<path fill="' + (sunlightBands[index]?.[1] ?? '#d9d8d1') + '" d="' + parts.join('') + '"/>' : '').join('');
+    '<path fill="' + (sunlightBands[index]?.[1] ?? '#d9d8d1') + '" d="' + parts.join('') + '"' +
+    colorAttributes(sunlightBands[index] ? 'sunlight/' + sunlightBands[index][0] : '') + '/>' : '').join('');
   const known = solarBuildings.filter(feature => feature.levels != null).length;
   return {
     markup: '<g class="sunlight-bands" shape-rendering="crispEdges">' + markup + '</g>',
-    legend: analysisLegend('직사광을 받는 시간', sunlightBands, date + ' · KST · 30분 간격'),
+    legend: analysisLegend('sunlight', '직사광을 받는 시간', sunlightBands, date + ' · KST · 30분 간격'),
     caption: '맑은 날, 평지 기준의 예상 직사광 시간입니다. 건물은 층당 3m, 층수 미등록 건물은 6m로 가정합니다. ' +
       '층수 확인 ' + known.toLocaleString('ko-KR') + ' / ' + solarBuildings.length.toLocaleString('ko-KR') +
       '동 · 격자 약 ' + Number(cellMetres.toFixed(1)) + 'm. 불러온 범위의 건물 그림자만 반영합니다.'
@@ -749,6 +808,18 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       ${Object.entries(editorLayerLabels).map(([layer, label]) =>
         '<label><input type="checkbox" data-layer-toggle="' + layer + '"> ' + label + '</label>').join('')}
     </fieldset>
+    <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
+      <summary>색상 설정</summary>
+      <fieldset>
+        <legend>지도 레이어 색상</legend>
+        <div class="color-options" data-layer-colors></div>
+      </fieldset>
+      <fieldset data-theme-colors hidden>
+        <legend>분석 범례 색상</legend>
+        <div class="color-options"></div>
+      </fieldset>
+      <button type="button" data-reset-colors>기본 색상으로</button>
+    </details>
     <p class="editor-status" role="status"></p>
     <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="-330 -332 660 676" aria-label="대지분석 지도">
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
@@ -763,10 +834,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
         <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
         <g class="analysis-points"></g>
-        <circle data-map-layer="center" r="3.5" fill="#214e40" stroke="#fff" stroke-width="1.2"/>
+        <circle data-map-layer="center" r="3.5" fill="${layerColorDefaults.center}" stroke="#fff" stroke-width="1.2" data-color-fill="layer/center"/>
         <g data-map-layer="boundary">
-          <path class="editor-boundary" fill="none" stroke="#c54732" stroke-width="2.5" stroke-linejoin="round"/>
-          <g class="editor-vertices" fill="#fff" stroke="#c54732" stroke-width="1.5"></g>
+          <path class="editor-boundary" fill="none" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="2.5" stroke-linejoin="round"/>
+          <g class="editor-vertices" fill="#fff" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="1.5"></g>
         </g>
       </g>
       <g fill="#214e40" font-family="sans-serif">
@@ -776,7 +847,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
       </g>
     </svg>
-    <details><summary>지도 기호</summary>연두색은 녹지, 옅은 파란 면은 호수·저수지·하천 수면, 파란 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 회색 면은 건물, 회색 선은 도로, 진한 초록색 점은 검색한 주소 위치입니다.</details>`;
+    <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치 점은 검색한 주소를 나타냅니다.</details>`;
 
   const svg = card.querySelector('svg');
   const roadLayer = svg.querySelector('.editor-roads');
@@ -784,7 +855,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const vertices = svg.querySelector('.editor-vertices');
   const status = card.querySelector('.editor-status');
   const { start, undo, finish, reset, save } = Object.fromEntries(
-    Array.from(card.querySelectorAll('button'), button => [button.dataset.action, button])
+    Array.from(card.querySelectorAll('.editor-controls button'), button => [button.dataset.action, button])
   );
   const points = state.points;
   const unitsPerMetre = mapRadius / radius;
@@ -802,6 +873,43 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
   const layerLegend = svg.querySelector('.map-layer-legend');
+  const colorSettings = card.querySelector('.color-settings');
+  const themeColors = colorSettings.querySelector('[data-theme-colors]');
+  const themeColorOptions = themeColors.querySelector('.color-options');
+  renderColorOptions(colorSettings.querySelector('[data-layer-colors]'), Object.entries(editorLayerLabels).map(
+    ([layer, label]) => ['layer/' + layer, label, layerColorDefaults[layer]]
+  ));
+  colorSettings.ontoggle = () => {
+    if (card.isConnected) colorSettingsOpen = colorSettings.open;
+  };
+
+  function changeColor(event) {
+    const {colorOption} = event.target.dataset;
+    const color = event.target.value;
+    if (!colorOption || !/^#[0-9a-f]{6}$/i.test(color) || mapColorOverrides.get(colorOption) === color) return;
+    mapColorOverrides.set(colorOption, color);
+    applyMapColors(svg, colorOption);
+    update();
+  }
+
+  colorSettings.addEventListener('input', changeColor);
+  colorSettings.addEventListener('change', changeColor);
+  colorSettings.querySelector('[data-reset-colors]').onclick = () => {
+    mapColorOverrides.clear();
+    for (const input of colorSettings.querySelectorAll('[data-color-option]')) input.value = input.defaultValue;
+    applyMapColors(svg);
+    update();
+  };
+
+  function setAnalysisLegend(markup) {
+    legend.innerHTML = markup;
+    const entries = Array.from(legend.querySelectorAll('[data-color-fill]'), swatch => [
+      swatch.getAttribute('data-color-fill'), swatch.nextElementSibling.textContent, swatch.getAttribute('fill')
+    ]);
+    themeColors.hidden = entries.length === 0;
+    renderColorOptions(themeColorOptions, entries);
+    applyMapColors(svg);
+  }
 
   function updateTheme() {
     selectedAnalysis = select.value;
@@ -811,7 +919,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     underlay.innerHTML = theme.underlay;
     surface.replaceChildren();
     pointsLayer.innerHTML = theme.points;
-    legend.innerHTML = analysisLegend(analysisLabels[selectedAnalysis], theme.bands);
+    setAnalysisLegend(analysisLegend(selectedAnalysis, analysisLabels[selectedAnalysis], theme.bands));
     legend.removeAttribute('display');
     if (theme.layerName) {
       legend.setAttribute('data-map-layer', theme.layerName);
@@ -826,7 +934,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (mode === 'sunlight') {
       const result = sunlightSurface(analysisData, radius, sunlightDate);
       surface.innerHTML = result.markup;
-      legend.innerHTML = result.legend;
+      setAnalysisLegend(result.legend);
       description.textContent = result.caption;
     }
     description.hidden = !description.textContent;
@@ -835,7 +943,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     analysisSurface(mode, analysisData.origin, radius).then(result => {
       if (!card.isConnected || select.value !== mode) return;
       surface.innerHTML = result.markup;
-      legend.innerHTML = result.legend ?? analysisLegend(analysisLabels[mode], result.bands, result.source);
+      setAnalysisLegend(result.legend ?? analysisLegend(mode, analysisLabels[mode], result.bands, result.source));
       description.textContent = result.caption;
       loadingSurface = false;
       update();
@@ -890,7 +998,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     const displayedPoints = points.map(([x, y]) => [x * unitsPerMetre, y * unitsPerMetre]);
     const beyondRadius = points.some(([x, y]) => Math.hypot(x, y) > radius + 1e-8);
     boundary.setAttribute('d', points.length ? pathData(displayedPoints) + (closed ? ' Z' : '') : '');
-    boundary.setAttribute('fill', closed ? '#c54732' : 'none');
+    boundary.setAttribute('fill', closed ? boundary.getAttribute('stroke') : 'none');
     boundary.setAttribute('fill-opacity', '0.2');
     vertices.replaceChildren();
     if (drawing) {
@@ -1060,18 +1168,18 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
   .filter(({p}) => Math.hypot(...p) <= mapRadius);
  const buildingSource = useOfficialBuildings ? '건물 · 행정안전부' : '건물 · OpenStreetMap';
  statusBox.textContent=address+' · 반경 '+radius.toLocaleString('ko-KR')+' m · '+origin[1].toFixed(6)+'° N, '+origin[0].toFixed(6)+'° E · '+source+' · '+buildingSource;
- const greenMarkup = polygonLayer(projectPolygons(greens ?? []), 'green-layer', greenFill, '#91ad76', '0.6');
+ const greenMarkup = polygonLayer(projectPolygons(greens ?? []), 'green-layer', greenFill, '#91ad76', '0.6', 'layer/green', 'fill stroke');
  const waterLines = waterways.map(({type, points}) => ({type, path: points.map(projectPoint)}))
   .filter(({path}) => crosses(path, false))
   .map(({type, path}) => '<path d="' + pathData(path) + '" stroke-width="' + (type === 'river' ? '2.4' : '1.6') + '"/>').join('');
- const streamMarkup = '<g class="waterway-layer" fill="none" stroke="' + waterStroke + '" stroke-linecap="round" stroke-linejoin="round">' + waterLines + '</g>';
- const waterMarkup = polygonLayer(projectPolygons(waterAreas), 'water-layer', waterFill, waterStroke, '0.7');
+ const streamMarkup = '<g class="waterway-layer" data-color-stroke="layer/water" fill="none" stroke="' + waterStroke + '" stroke-linecap="round" stroke-linejoin="round">' + waterLines + '</g>';
+ const waterMarkup = polygonLayer(projectPolygons(waterAreas), 'water-layer', waterFill, waterStroke, '0.7', 'layer/water', 'fill stroke');
  // Established surface outlines cover their own centerlines.
  const parcelData = parcelsForView(origin, radius);
  const parcelRings = parcelData ? projectPolygons(parcelData.boundaries) : [];
  const parcelPaths = parcelRings.map(rings => rings.map(ring => pathData(ring) + ' Z').join(' ')).join(' ');
  const parcels = {
-  layer: parcelPaths ? '<path class="parcel-boundaries" d="' + parcelPaths + '" fill="none" stroke="' + parcelStroke + '" stroke-width="0.8" stroke-linejoin="round"/>' : '',
+  layer: parcelPaths ? '<path class="parcel-boundaries" data-color-stroke="layer/parcels" d="' + parcelPaths + '" fill="none" stroke="' + parcelStroke + '" stroke-width="0.8" stroke-linejoin="round"/>' : '',
   credit: parcelPaths ? parcelData.credit : ''
  };
  const editableLandscape = '<g data-map-layer="green" data-analysis-context="green">' + greenMarkup + '</g>' +
