@@ -1338,6 +1338,7 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
 
 const annotationKinds = {arrow: '화살표', circle: '원', rectangle: '사각형', text: '텍스트'};
 const annotationStrokeDefault = {arrow: 2.5, circle: 1.6, rectangle: 1.6};
+const arrowHeadRatio = .55;
 const annotationShapePaths = {
   circle: 'M10 10A10 10 0 1 1-10 10A10 10 0 1 1 10 10Z',
   rectangle: 'M-9 1H9V19H-9Z'
@@ -1361,6 +1362,37 @@ function rotatedArrowEnd(position, end, angle = 0) {
   return [position[0] + dx * cos - dy * sin, position[1] + dx * sin + dy * cos];
 }
 
+function appendAnnotationResizeHandles(make, group, left, top, width, height) {
+  group.append(make('rect', {x:left,y:top,width,height,fill:'none',stroke:'#246b98',
+    'stroke-width':'1', 'stroke-dasharray':'4 3', 'pointer-events':'none', 'data-annotation-hit':''}));
+  for (const dx of [-1, 1]) for (const dy of [-1, 1]) {
+    group.append(make('rect', {x:left + (dx > 0 ? width : 0) - 5, y:top + (dy > 0 ? height : 0) - 5,
+      width:10, height:10, rx:1, fill:'#fff', stroke:'#246b98', 'stroke-width':'1.5', 'data-annotation-hit':'',
+      'data-resize-x':dx, 'data-resize-y':dy}));
+  }
+}
+
+function resizedMapArrow(item, [sideX, sideY], dx, dy, scale) {
+  const [startX, startY] = item.position;
+  const endX = item.end[0] - startX, endY = item.end[1] - startY;
+  const angle = Math.atan2(endY, endX);
+  const facing = angle + (item.rotation ?? 0) * Math.PI / 180;
+  const cos = Math.cos(facing), sin = Math.sin(facing);
+  const along = dx * cos + dy * sin, across = -dx * sin + dy * cos;
+  const oldLength = Math.hypot(endX, endY) * scale;
+  const length = Math.max(4, oldLength + along * sideX);
+  const oldHeadWidth = item.size * arrowHeadRatio;
+  const headWidth = Math.max(8 * arrowHeadRatio, oldHeadWidth + across * sideY);
+  const alongShift = sideX < 0 ? oldLength - length : 0;
+  const acrossShift = (headWidth - oldHeadWidth) * sideY / 2;
+  const position = [
+    startX + (alongShift * cos - acrossShift * sin) / scale,
+    startY + (alongShift * sin + acrossShift * cos) / scale
+  ];
+  return {...item, position, size:headWidth / arrowHeadRatio,
+    end:[position[0] + length * Math.cos(angle) / scale, position[1] + length * Math.sin(angle) / scale]};
+}
+
 function drawMapAnnotations(layer, items, scale, camera, selected, interactive = false) {
   const groundTransform = camera ? camera.transform + ' ' : '';
   const make = (name, attributes) => {
@@ -1378,8 +1410,9 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       const [endX, endY] = rotatedArrowEnd(position, end, rotation).map(value => value * scale);
       const length = Math.hypot(endX - x, endY - y);
       const angle = Math.atan2(endY - y, endX - x) * 180 / Math.PI;
-      const head = size * .55;
-      const shaftEnd = -Math.min(length, head / 2);
+      const head = size * arrowHeadRatio;
+      const headLength = Math.min(length, head);
+      const shaftEnd = -headLength / 2;
       group.setAttribute('transform', groundTransform + 'translate(' + endX + ' ' + endY + ') rotate(' + angle + ')');
       if (interactive) group.append(make('path', {
         d:'M' + -length + ' 0H0', fill:'none', stroke:'transparent',
@@ -1387,8 +1420,9 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       }));
       group.append(
         make('path', {d:'M' + -length + ' 0H' + shaftEnd, fill:'none', stroke:color, 'stroke-width':strokeWidth, 'stroke-linecap':'round'}),
-        make('path', {d:'M0 0L' + -head + ' ' + head * .5 + 'V' + -head * .5 + 'Z', fill:color})
+        make('path', {d:'M0 0L' + -headLength + ' ' + head * .5 + 'V' + -head * .5 + 'Z', fill:color})
       );
+      if (interactive && id === selected) appendAnnotationResizeHandles(make, group, -length - 6, -head / 2 - 6, length + 12, head + 12);
     } else if (kind === 'text') {
       const textX = camera ? x * camera.cosine - y * camera.sine : x;
       const textY = camera ? (x * camera.sine + y * camera.cosine) * camera.depth : y;
@@ -1410,15 +1444,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       group.append(kind === 'circle'
         ? make('ellipse', {rx:halfWidth, ry:halfHeight, ...paint})
         : make('rect', {x:-halfWidth, y:-halfHeight, width, height, ...paint}));
-      if (interactive && id === selected) {
-        group.append(make('rect', {x:-halfWidth, y:-halfHeight,width,height,fill:'none',stroke:'#246b98',
-          'stroke-width':'1', 'stroke-dasharray':'4 3', 'pointer-events':'none', 'data-annotation-hit':''}));
-        for (const dx of [-1, 1]) for (const dy of [-1, 1]) {
-          group.append(make('rect', {x:dx * halfWidth - 5, y:dy * halfHeight - 5, width:10, height:10, rx:1,
-            fill:'#fff', stroke:'#246b98', 'stroke-width':'1.5', 'data-annotation-hit':'',
-            'data-resize-x':dx, 'data-resize-y':dy}));
-        }
-      }
+      if (interactive && id === selected) appendAnnotationResizeHandles(make, group, -halfWidth, -halfHeight, width, height);
     }
     layer.append(group);
   }
@@ -1621,9 +1647,14 @@ function setupMapAnnotations(card, svg, scale, state) {
     svg.classList.remove('is-dragging-annotation');
     if (commit && preview) {
       Object.assign(item, preview);
-      width.value = item.width;
-      height.value = item.height;
-      status.textContent = '가로와 세로 크기를 변경했습니다.';
+      if (item.kind === 'arrow') {
+        size.value = item.size;
+        status.textContent = '화살표 길이와 화살촉 폭을 변경했습니다.';
+      } else {
+        width.value = item.width;
+        height.value = item.height;
+        status.textContent = '가로와 세로 크기를 변경했습니다.';
+      }
     } else if (commit && offset.some(Boolean)) {
       translate(item, offset);
       status.textContent = '위치를 변경했습니다.';
@@ -1653,7 +1684,9 @@ function setupMapAnnotations(card, svg, scale, state) {
     const dx = point.x - drag.point.x, dy = point.y - drag.point.y;
     const moved = Math.hypot(dx, dy) >= 2 || svg.classList.contains('is-dragging-annotation');
     if (moved) {
-      if (drag.corner) drag.preview = resizedShape(drag, dx, dy);
+      if (drag.corner) drag.preview = drag.item.kind === 'arrow'
+        ? resizedMapArrow(drag.item, drag.corner, dx, dy, scale)
+        : resizedShape(drag, dx, dy);
       else drag.offset = translation(drag.item, dx / scale, dy / scale);
     }
     return moved;
@@ -1717,7 +1750,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       camera = viewCamera;
       controls.disabled = !canEdit;
       hint.textContent = canEdit
-        ? '도형은 몸체를 끌어 옮기고, 선택한 도형의 네모 손잡이를 끌어 가로·세로 크기를 바꾸세요.'
+        ? '도형과 화살표는 몸체를 끌어 옮기고, 네모 손잡이를 끌어 길이와 폭을 바꾸세요.'
         : '도형과 텍스트는 2D 보기에서 편집할 수 있습니다.';
       if (!canEdit) setAction(null);
       redraw();
