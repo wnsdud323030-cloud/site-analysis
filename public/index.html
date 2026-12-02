@@ -8,7 +8,7 @@
 .radius-field input{width:100px}
 .editor-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .editor-controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 8px}
-.editor-controls button:first-child,.editor-controls button:last-child{background:#214e40;color:white}
+.editor-controls button{background:#214e40;color:white}
 .analysis-control{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
 .analysis-control label{font-weight:600;font-size:14px}
 .analysis-control select{font:inherit;min-width:160px;padding:7px 10px;border:1px solid #a1b0a7;border-radius:6px;background:#fff;color:#172b26}
@@ -23,9 +23,10 @@
 .editor-layers legend{padding:0 4px;font-size:14px;font-weight:600}
 .editor-layers label{display:inline-flex;gap:5px;align-items:center;font-size:14px;white-space:nowrap;cursor:pointer}
 .editor-layers input{accent-color:#214e40}
-.editor-status{min-height:1.55em;margin:0 0 8px;font-size:14px}
+.editor-status{margin:0 0 8px;font-size:14px}
+.editor-status:empty{display:none}
 .editor-map{display:block;width:100%;max-width:740px;margin:auto;border:1px solid #becac0;border-radius:6px}
-.editor-map.is-drawing,.editor-map.is-annotating{cursor:crosshair}
+.editor-map.is-annotating{cursor:crosshair}
 .annotation-settings{margin:10px 0;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
 .annotation-settings summary{cursor:pointer;font-weight:600}
 .annotation-row{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-top:8px}
@@ -39,13 +40,12 @@
 .annotation-row input[type="color"]{width:44px;height:36px;padding:3px}
 .annotation-hint{margin:6px 0;font-size:14px}
 .annotation-status{margin:4px 0;font-size:14px;color:#326753}
-.editor-map:not(.is-annotating):not(.is-drawing) [data-annotation]{cursor:pointer}
 .editor-map [data-selected-annotation]{filter:drop-shadow(0 0 2px #176ca6)}
 .annotation-row[hidden]{display:none}
 .annotation-row label.annotation-fill-toggle{display:inline-flex;align-items:center;gap:6px;min-height:36px}
 .annotation-fill-toggle input{accent-color:#214e40}
 .editor-map .map-annotations [data-resize-x]{cursor:crosshair;touch-action:none}
-.editor-map:not(.is-drawing):not(.is-annotating) .map-annotations [data-annotation]{cursor:grab;touch-action:none}
+.editor-map:not(.is-annotating) .map-annotations [data-annotation]{cursor:grab;touch-action:none}
 .editor-map.is-dragging-annotation,.editor-map.is-dragging-annotation .map-annotations [data-annotation]{cursor:grabbing}
 .annotation-palette{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px;max-width:328px;margin:6px 0 4px}
 .annotation-palette button{display:grid;justify-items:center;align-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:12px;line-height:1.3}
@@ -130,7 +130,6 @@ const mapRadius = 300;
 const sampleMap = { query: sample, address: sample, origin: center, ways: original, buildingRelations: [], greens: null, waterAreas: [], waterways: [], publicPlaces: [], radius: sampleRadius, source: '저장된 지도 · 녹지·수공간 미포함' };
 let loadedMap = sampleMap;
 let displayedRadius = sampleRadius;
-let boundaryState = { points: [], drawing: false, closed: false };
 let annotationState = {items: [], open: false, selected: null, nextId: 1};
 const parcelFileInput = document.querySelector('#parcel-file');
 const parcelToggle = document.querySelector('#parcel-visible');
@@ -167,7 +166,6 @@ const layerColorDefaults = {
   green: greenFill,
   water: waterFill,
   parcels: parcelStroke,
-  boundary: '#c54732',
   center: '#214e40'
 };
 const mapMarkDefaults = {north:'#214e40', scale:'#214e40'};
@@ -259,7 +257,6 @@ const editorLayerLabels = {
   green: '녹지',
   water: '수공간',
   parcels: '대지 경계',
-  boundary: '직접 그린 경계',
   center: '대지 위치'
 };
 const editorVisibility = Object.fromEntries(Object.keys(editorLayerLabels).map(layer => [layer, true]));
@@ -462,11 +459,10 @@ function mapLayerLegend(hasParcelBoundaries) {
   const entries = [
     ['green', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + greenFill + '" stroke="#91ad76" stroke-width=".6"' + colorAttributes('layer/green', 'fill stroke') + '/>'],
     ['water', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + waterFill + '" stroke="' + waterStroke + '" stroke-width=".6"' + colorAttributes('layer/water', 'fill stroke') + '/>'],
-    ...(hasParcelBoundaries ? [['parcels', '<path d="M10 -4h11" stroke="' + parcelStroke + '" stroke-width="1"' + colorAttributes('layer/parcels', 'stroke') + '/>']] : []),
-    ['boundary', '<path d="M10 -4h11" stroke="' + layerColorDefaults.boundary + '" stroke-width="2.5"' + colorAttributes('layer/boundary', 'stroke') + '/>']
+    ...(hasParcelBoundaries ? [['parcels', '<path d="M10 -4h11" stroke="' + parcelStroke + '" stroke-width="1"' + colorAttributes('layer/parcels', 'stroke') + '/>']] : [])
   ];
   const rows = entries.map(([layer, symbol]) =>
-    '<g data-map-layer="' + layer + '"' + (layer === 'boundary' ? '' : ' data-background-legend=""') + '>' +
+    '<g data-map-layer="' + layer + '" data-background-legend="">' +
     symbol + '<text x="27" font-size="11">' + editorLayerLabels[layer] + '</text></g>').join('');
   return '<text x="10" y="18" font-size="13" font-weight="bold">지도 레이어</text>' + rows;
 }
@@ -1195,7 +1191,7 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
   // Keep site markers visible above the rendered buildings.
   const overlay = document.createElementNS(svgNamespace, 'g');
   overlay.setAttribute('transform', camera.transform);
-  for (const node of ground.querySelectorAll('[data-map-layer="center"], [data-map-layer="boundary"], .analysis-points')) {
+  for (const node of ground.querySelectorAll('[data-map-layer="center"], .analysis-points')) {
     overlay.append(node);
   }
   target.append(overlay);
@@ -1662,7 +1658,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       controls.disabled = !canEdit;
       hint.textContent = canEdit
         ? '도형은 몸체를 끌어 옮기고, 선택한 도형의 네모 손잡이를 끌어 가로·세로 크기를 바꾸세요.'
-        : '도형과 텍스트는 경계 그리기를 마친 뒤 2D 보기에서 편집할 수 있습니다.';
+        : '도형과 텍스트는 2D 보기에서 편집할 수 있습니다.';
       if (!canEdit) setAction(null);
       redraw();
     },
@@ -1707,16 +1703,12 @@ function setupMapAnnotations(card, svg, scale, state) {
   };
 }
 
-function renderBoundaryEditor(address, analysisData, landscape, parcels, radius, state, useOfficialBuildings) {
+function renderMapEditor(address, analysisData, landscape, parcels, radius, useOfficialBuildings) {
   const card = document.createElement('article');
   card.className = 'editor';
   card.innerHTML = `
     <div class="editor-heading"><h2>대지분석 편집</h2><small>반경 ${radius.toLocaleString('ko-KR')} m</small></div>
     <div class="editor-controls">
-      <button type="button" data-action="start">대지 경계 그리기</button>
-      <button type="button" data-action="undo">마지막 점 취소</button>
-      <button type="button" data-action="finish">완료</button>
-      <button type="button" data-action="reset">다시 그리기</button>
       <button type="button" data-action="save">지도 SVG 저장</button>
     </div>
     <div class="analysis-control">
@@ -1863,10 +1855,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
           <g class="analysis-points"></g>
           <circle data-map-layer="center" r="3.5" fill="${layerColorDefaults.center}" stroke="#fff" stroke-width="1.2" data-color-fill="layer/center"/>
-          <g data-map-layer="boundary">
-            <path class="editor-boundary" fill="none" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="2.5" stroke-linejoin="round"/>
-            <g class="editor-vertices" fill="#fff" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="1.5"></g>
-          </g>
         </g>
       </g>
       <g class="map-axonometric" display="none"></g>
@@ -1884,13 +1872,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
   const svg = card.querySelector('svg.editor-map:not(.editor-exploded)');
   const roadLayer = svg.querySelector('.editor-roads');
-  const boundary = svg.querySelector('.editor-boundary');
-  const vertices = svg.querySelector('.editor-vertices');
   const status = card.querySelector('.editor-status');
-  const { start, undo, finish, reset, save } = Object.fromEntries(
-    Array.from(card.querySelectorAll('.editor-controls button'), button => [button.dataset.action, button])
-  );
-  const points = state.points;
+  const save = card.querySelector('[data-action="save"]');
   const unitsPerMetre = mapRadius / radius;
   const annotations = setupMapAnnotations(card, svg, unitsPerMetre, annotationState);
   const plan = svg.querySelector('.map-plan');
@@ -2174,7 +2157,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   }
 
   select.onchange = () => {
-    if (showExploded && !state.drawing) addActiveSunlightPlane();
+    if (showExploded) addActiveSunlightPlane();
     updateTheme();
   };
   dateInput.onchange = () => {
@@ -2329,9 +2312,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   }
 
   function update() {
-    const { drawing, closed } = state;
-    const showStack = showExploded && !drawing;
-    const show3D = showAxonometric && !drawing;
+    const showStack = showExploded;
+    const show3D = showAxonometric;
     const camera = show3D ? mapCamera(mapViewpoints.axonometric) : null;
     viewpointControls.hidden = !showStack && !show3D;
     const solarIn3D = show3D && select.value === 'sunlight';
@@ -2381,32 +2363,15 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       paper.setAttribute('x', -halfWidth);
       paper.setAttribute('width', width);
     }
-    const displayedPoints = points.map(([x, y]) => [x * unitsPerMetre, y * unitsPerMetre]);
-    const beyondRadius = points.some(([x, y]) => Math.hypot(x, y) > radius + 1e-8);
-    boundary.setAttribute('d', points.length ? pathData(displayedPoints) + (closed ? ' Z' : '') : '');
-    boundary.setAttribute('fill', closed ? boundary.getAttribute('stroke') : 'none');
-    boundary.setAttribute('fill-opacity', '0.2');
-    vertices.replaceChildren();
-    if (drawing) {
-      for (const [x, y] of displayedPoints) {
-        const dot = document.createElementNS(svgNamespace, 'circle');
-        dot.setAttribute('cx', x);
-        dot.setAttribute('cy', y);
-        dot.setAttribute('r', '3');
-        vertices.append(dot);
-      }
-    }
     explodedControls.hidden = !showStack;
     explodedSvg.toggleAttribute('hidden', !showStack || !explodedLayers.length);
     dateInput.parentElement.hidden = select.value !== 'sunlight' && !(showStack && explodedLayers.includes('sunlight'));
     explodedButton.setAttribute('aria-pressed', showStack);
-    explodedButton.disabled = drawing;
     plan.setAttribute('display', show3D ? 'none' : 'inline');
     axonometric.setAttribute('display', show3D ? 'inline' : 'none');
     svg.setAttribute('aria-label', show3D ? '3D 대지분석 지도' : '대지분석 지도');
     planButton.setAttribute('aria-pressed', !show3D && !showStack);
     axonometricButton.setAttribute('aria-pressed', show3D);
-    axonometricButton.disabled = drawing;
     axonometricNote.hidden = !show3D;
     if (show3D && card.isConnected) {
       axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
@@ -2414,62 +2379,14 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     } else {
       axonometric.replaceChildren();
     }
-    annotations.updateMode(!showStack && !show3D && !drawing, camera);
-    svg.classList.toggle('is-drawing', drawing);
-    start.disabled = drawing || closed;
-    undo.disabled = !drawing || !points.length;
-    finish.disabled = !drawing || points.length < 3 || beyondRadius;
-    reset.disabled = !points.length;
-    save.disabled = showStack || loadingSurface || (editorVisibility.boundary && (beyondRadius || (drawing && points.length > 0)));
+    annotations.updateMode(!showStack && !show3D, camera);
+    save.disabled = showStack || loadingSurface;
     if (showStack && card.isConnected) void updateExplodedMap();
-    status.textContent = beyondRadius ? '경계 일부가 지도 밖에 있습니다. 반경을 늘리거나 경계를 다시 그리세요.'
-      : closed ? '대지 경계가 완성됐습니다. SVG로 저장할 수 있습니다.'
-      : drawing ? '지도에서 대지 모서리를 순서대로 클릭하세요. 현재 ' + points.length + '점'
-      : '‘대지 경계 그리기’를 눌러 시작하세요.';
   }
 
-  start.onclick = () => {
-    showAxonometric = false;
-    showExploded = false;
-    const toggle = card.querySelector('[data-layer-toggle="boundary"]');
-    toggle.checked = true;
-    toggle.onchange();
-    state.drawing = true;
-    update();
-  };
-  undo.onclick = () => { points.pop(); update(); };
-  reset.onclick = () => {
-    points.length = 0;
-    state.closed = false;
-    start.onclick();
-  };
-  finish.onclick = () => {
-    const [originX, originY] = points[0];
-    const [secondX, secondY] = points[1];
-    const hasArea = points.slice(2).some(([x, y]) =>
-      Math.abs((secondX - originX) * (y - originY) - (secondY - originY) * (x - originX)) *
-        unitsPerMetre ** 2 > 0.01
-    );
-    if (!hasArea) {
-      status.textContent = '경계를 닫으려면 일직선에 놓이지 않은 모서리를 찍어주세요.';
-      return;
-    }
-    state.drawing = false;
-    state.closed = true;
-    update();
-  };
-  svg.addEventListener('click', event => {
-    if (!state.drawing) { annotations.onMapClick(event); return; }
-    const screen = svg.getScreenCTM();
-    if (!screen) return;
-    // 브라우저의 클릭 위치를 SVG 좌표로 바꿉니다.
-    const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(screen.inverse());
-    if (Math.hypot(x, y) > mapRadius) return;
-    if (points.some(([px, py]) => Math.hypot(x - px * unitsPerMetre, y - py * unitsPerMetre) < 0.5)) return;
-    points.push([x / unitsPerMetre, y / unitsPerMetre]);
-    update();
-  });
+  svg.addEventListener('click', annotations.onMapClick);
   save.onclick = async () => {
+    status.textContent = '';
     if (showExploded) {
       if (!stackReady) return;
       const copy = explodedSvg.cloneNode(true);
@@ -2513,7 +2430,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     copy.querySelector('.map-paper').setAttribute('height', height);
     appendMapCredits(copy, credits, frameLeft + mapFrameInset, 351);
     try {
-      const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
+      const label = selectedAnalysis === 'base' ? '대지분석' : analysisLabels[selectedAnalysis];
       const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
       const viewSuffix = savedIn3D ? '_3D' : '';
       await downloadMapSvg(copy, address + '_' + radius + 'm_' + label + dateSuffix + viewSuffix, useOfficialBuildings);
@@ -2644,8 +2561,8 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
     colorAttributes('nature/' + treeLabel) + '>' + treeMarkup + '</g>';
   return natureMarkup;
  }
- renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places,
-  naturalLandscape, treeCount:treePoints.length}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
+ renderMapEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places,
+  naturalLandscape, treeCount:treePoints.length}, editableLandscape, parcels, radius, useOfficialBuildings);
 }
 async function response(url, timeout=30000){const r=await fetch(url,{signal:AbortSignal.timeout(timeout)});if(!r.ok){const error=new Error('지도 서비스 응답 오류 ('+r.status+'). 잠시 후 다시 시도하세요.');error.status=r.status;throw error}return r}
 const greenTags = {
@@ -3090,7 +3007,6 @@ form.onsubmit = async event => {
     }
   }
   if (nextMap.origin.some((value, index) => value !== loadedMap.origin[index])) {
-   boundaryState = {points: [], drawing: false, closed: false};
    annotationState = {items: [], open: annotationState.open, selected: null, nextId: 1};
   }
   loadedMap = nextMap;
