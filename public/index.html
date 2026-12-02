@@ -9,15 +9,6 @@
 .search-results button{width:100%;text-align:left;background:#fff;color:#172b26;padding:8px 12px}
 .search-results button:hover{border-color:#326753;background:#edf4ef}
 .search-results button:disabled{cursor:wait}
-.building-results{margin:0 0 16px;padding:14px;border:1px solid #becac0;border-radius:8px;background:#fff}
-.building-results p{margin:4px 0 10px}
-.building-choices{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,.8fr);gap:12px}
-.building-choices svg{width:100%;max-height:380px;background:#f1f4f1;border:1px solid #d2dad3;border-radius:6px}
-.building-choices .search-results{margin:0;align-content:start;max-height:380px;overflow:auto}
-.building-choices svg [data-building-choice]{cursor:pointer}
-.building-choices svg [data-building-choice]:hover path{fill:#a4bfaf}
-.building-results[aria-busy="true"] svg{pointer-events:none}
-@media(max-width:600px){.building-choices{grid-template-columns:1fr}}
 .radius-field{display:flex;align-items:center;gap:7px;white-space:nowrap}
 .radius-field input{width:100px}
 .editor-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -113,22 +104,13 @@
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
 .parcel-settings-links{font-size:14px;margin:8px 0}
 #parcel-status{margin:6px 0 0}
-</style><main><header>SITE ANALYSIS DIAGRAM</header><h1>대지 분석 다이어그램</h1><p>주소나 상호명을 검색해 주변 건물과 도로를 확인하세요.</p>
+</style><main><header>SITE ANALYSIS DIAGRAM</header><h1>대지 분석 다이어그램</h1><p>지번 주소나 도로명 주소를 검색해 주변 건물과 도로를 확인하세요.</p>
 <form class="search-form">
-  <input id="address" aria-label="주소 또는 상호명" placeholder="지번·도로명 주소 또는 상호명" autocomplete="off" required>
+  <input id="address" aria-label="지번 또는 도로명 주소" placeholder="지번 또는 도로명 주소" autocomplete="off" required>
   <label class="radius-field">반경 <input id="radius" type="number" min="1" step="1" value="300" required> m</label>
   <button>분석하기</button>
 </form><div id="status" role="status"></div>
-<ul class="search-results" id="address-results" aria-label="주소 및 장소 검색 결과" hidden></ul>
-<section class="building-results" id="building-results" aria-labelledby="building-results-title" hidden>
-  <h2 id="building-results-title">분석할 건물 선택</h2>
-  <p id="building-results-place"></p>
-  <p><small>검색 위치에서 200 m 안의 가까운 건물 후보입니다. 지도 번호나 목록에서 고르세요.</small></p>
-  <div class="building-choices">
-    <svg id="building-preview" role="img" aria-label="검색 위치 주변 건물 배치도"></svg>
-    <ul class="search-results" id="building-options" aria-label="건물 후보"></ul>
-  </div>
-</section>
+<ul class="search-results" id="address-results" aria-label="주소 검색 결과" hidden></ul>
 <details class="parcel-settings">
   <summary>필지 경계</summary>
   <p class="parcel-settings-links"><a href="https://www.data.go.kr/data/15123899/openapi.do" target="_blank" rel="noopener">국토교통부 연속지적도형정보</a></p>
@@ -138,8 +120,8 @@
 </details>
 <div id="editor-host"></div>
 <footer>
-  <div>중심점은 검색한 장소 또는 선택한 건물의 위치입니다.</div>
-  <div>주소 및 장소 검색 · Esri / 브이월드</div>
+  <div>중심점은 검색한 주소의 위치입니다.</div>
+  <div>주소 검색 · Esri</div>
   <div>도로·녹지·수공간 · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors (ODbL)</a></div>
   <div>건물 · <a href="https://www.arcgis.com/home/item.html?id=b2c7a37bac8d4e40a85435b3f3d96d05">행정안전부 주소기반산업지원서비스 / Esri Korea</a></div>
   <div>필지 · <a href="https://www.data.go.kr/data/15123899/openapi.do">국토교통부 연속지적도</a> · 브이월드 (참고용)</div>
@@ -3135,7 +3117,7 @@ parcelFileInput.onchange = async () => {
    render(loadedMap, displayedRadius);
    updateParcelStatus(parcelData);
   } else {
-   parcelStatus.textContent = '필지 파일을 불러왔습니다. 주소나 상호명을 검색하면 지도에 표시됩니다.';
+   parcelStatus.textContent = '필지 파일을 불러왔습니다. 주소를 검색하면 지도에 표시됩니다.';
   }
  } catch (error) {
   if (request === parcelRequest) parcelStatus.textContent = error instanceof SyntaxError ? 'GeoJSON 파일을 읽지 못했습니다.' : error.message;
@@ -3154,10 +3136,6 @@ parcelToggle.onchange = () => {
 if (!parcelEndpoint) parcelStatus.textContent = '공개 사이트에서는 자동으로 불러옵니다. 이 파일에서는 필지 좌표 파일을 사용하세요.';
 
 const searchResults = document.querySelector('#address-results');
-const buildingResults = document.querySelector('#building-results');
-const buildingOptions = document.querySelector('#building-options');
-const buildingPreview = document.querySelector('#building-preview');
-const buildingSearchRadius = 200;
 const addressTypes = new Set(['PointAddress', 'Subaddress', 'StreetAddress']);
 let chosenLocation = null;
 
@@ -3167,21 +3145,18 @@ function mapSearchCandidates(candidates, query) {
   const seen = new Set();
   for (const candidate of candidates ?? []) {
     const attributes = candidate.attributes ?? {};
-    const isAddress = addressTypes.has(attributes.Addr_type);
-    if (!isAddress && attributes.Addr_type !== 'POI') continue;
+    if (!addressTypes.has(attributes.Addr_type)) continue;
     const {x, y} = candidate.location ?? {};
     const address = attributes.LongLabel || candidate.address;
     if (![x, y, candidate.score].every(Number.isFinite) || !address || candidate.score < 80) continue;
     const key = x.toFixed(5) + ',' + y.toFixed(5);
     if (seen.has(key)) continue;
     seen.add(key);
-    const sameAddress = isAddress && [candidate.address, attributes.LongLabel, attributes.Match_addr].some(value => {
+    const sameAddress = [candidate.address, attributes.LongLabel, attributes.Match_addr].some(value => {
       const normalized = norm(value ?? '').toLowerCase();
       return normalized === queryKey || normalized.endsWith(queryKey);
     });
-    const name = attributes.PlaceName;
-    const label = name && !norm(address).includes(norm(name)) ? name + ' · ' + address : address;
-    results.push({address:label, origin:[x, y], exactAddress:sameAddress && candidate.score >= 95, isPlace:!isAddress || Boolean(name && !sameAddress), score:candidate.score});
+    results.push({address, origin:[x, y], exactAddress:sameAddress && candidate.score >= 95, score:candidate.score});
   }
   return results.sort((a, b) => Number(b.exactAddress) - Number(a.exactAddress) || b.score - a.score).slice(0, 8);
 }
@@ -3189,16 +3164,11 @@ function mapSearchCandidates(candidates, query) {
 async function locateAddresses(query) {
   const args = new URLSearchParams({
     SingleLine:query, sourceCountry:'KOR', langCode:'ko', f:'json', maxLocations:'15',
-    outFields:'LongLabel,Match_addr,Addr_type,PlaceName'
+    outFields:'LongLabel,Match_addr,Addr_type'
   });
   const data = await (await response('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?' + args)).json();
   if (data.error) throw Error('주소 검색 서비스 응답 오류입니다. 잠시 후 다시 시도해 주세요.');
-  const candidates = mapSearchCandidates(data.candidates, query);
-  if (candidates.length || !parcelEndpoint) return candidates;
-  const endpoint = new URL(parcelEndpoint, location.href);
-  endpoint.search = new URLSearchParams({layer:'places', q:query});
-  const result = await (await response(endpoint, 12000)).json();
-  return (result.places ?? []).map(place => ({...place, isPlace:true}));
+  return mapSearchCandidates(data.candidates, query);
 }
 
 function showSearchResults(locations) {
@@ -3217,107 +3187,9 @@ function showSearchResults(locations) {
   searchResults.hidden = !locations.length;
 }
 
-function buildingAnalysisPoint(rings) {
-  const center = representativePoint(rings.flat());
-  if (containsMapPoint(rings, center)) return center;
-  const ys = rings.flatMap(ring => ring.map(point => point[1]));
-  const top = Math.min(...ys), bottom = Math.max(...ys);
-  let best = center, span = 0;
-  for (let row = 0; row < 20; row++) {
-    const y = top + (bottom - top) * (row + .5) / 20;
-    const edges = [];
-    for (const ring of rings) for (let i = 1; i < ring.length; i++) {
-      const [ax, ay] = ring[i - 1], [bx, by] = ring[i];
-      if ((ay > y) !== (by > y)) edges.push(ax + (bx - ax) * (y - ay) / (by - ay));
-    }
-    edges.sort((a, b) => a - b);
-    for (let i = 1; i < edges.length; i += 2) {
-      const width = edges[i] - edges[i - 1];
-      if (width > span) {
-        span = width;
-        best = [(edges[i] + edges[i - 1]) / 2, y];
-      }
-    }
-  }
-  return best;
-}
-
-async function nearbyPlaceBuildings(origin) {
-  let footprints = await readOfficialBuildings(origin, buildingSearchRadius).catch(() => []);
-  if (!footprints.length) {
-    const map = await readOsmMap(origin, buildingSearchRadius).catch(() => null);
-    if (!map) return [];
-    footprints = map.buildingRelations.concat(map.ways.flatMap(([building, , ring, levels]) =>
-      building && ring.length > 3 && ring[0].every((value, index) => value === ring.at(-1)[index])
-        ? [{rings:[ring], levels}] : []));
-  }
-  return footprints.map(({rings, levels}) => {
-    const projected = rings.map(ring => ring.map(point => local(point, origin)));
-    const point = buildingAnalysisPoint(projected);
-    return {rings:projected, point, levels, distance:Math.hypot(...point)};
-  }).filter(building => building.distance <= buildingSearchRadius)
-    .sort((a, b) => a.distance - b.distance).slice(0, 20);
-}
-
-function showBuildingResults(place, buildings) {
-  const make = (tag, attributes) => {
-    const node = document.createElementNS(svgNamespace, tag);
-    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-    return node;
-  };
-  const choose = (origin, suffix = '') => {
-    if (buildingResults.getAttribute('aria-busy') === 'true') return;
-    chosenLocation = {address:place.address + suffix, origin};
-    form.requestSubmit();
-  };
-  const buttonRow = (title, action) => {
-    const row = document.createElement('li');
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = title;
-    button.onclick = action;
-    row.append(button);
-    return row;
-  };
-  let extent = 48;
-  for (const {rings} of buildings) for (const ring of rings) for (const [x,y] of ring) {
-    extent = Math.max(extent, Math.abs(x), Math.abs(y));
-  }
-  const limit = Math.ceil(Math.min(buildingSearchRadius + 35, extent) + 12);
-  buildingPreview.setAttribute('viewBox', [-limit, -limit, limit * 2, limit * 2].join(' '));
-  const outlines = [];
-  const numbers = [];
-  const longitudeScale = 111320 * Math.cos(place.origin[1] * Math.PI / 180);
-  const rows = buildings.map(({rings, point:[x, y], distance, levels}, index) => {
-    const number = index + 1;
-    const origin = [place.origin[0] + x / longitudeScale, place.origin[1] - y / 111320];
-    const select = () => choose(origin, ' · 건물 ' + number);
-    const outline = make('g', {'data-building-choice':number});
-    outline.append(make('path', {d:rings.map(ring => pathData(ring) + 'Z').join(' '),
-      fill:'#c9d9ce', stroke:'#496c59','stroke-width':limit / 160,'fill-rule':'evenodd'}));
-    outline.onclick = select;
-    outlines.push(outline);
-    const numberLabel = make('text', {x,y,'text-anchor':'middle','dominant-baseline':'central',fill:'#1e4231',
-      'font-size':limit / 16,'font-weight':700,stroke:'#fff','stroke-width':limit / 55,'paint-order':'stroke','data-building-choice':number});
-    numberLabel.textContent = number;
-    numberLabel.onclick = select;
-    numbers.push(numberLabel);
-    const details = (distance < 1 ? '검색 위치' : '검색 위치에서 ' + Math.round(distance) + ' m') + (levels ? ' · ' + levels + '층' : '');
-    return buttonRow('건물 ' + number + ' · ' + details, select);
-  });
-  const pin = make('circle', {r:limit / 37,fill:'#b95342',stroke:'#fff','stroke-width':limit / 114,'pointer-events':'none'});
-  const north = make('text', {x:limit * .86,y:-limit * .82,'font-size':limit / 10,fill:'#496c59','text-anchor':'middle'});
-  north.textContent = '↑ N';
-  buildingPreview.replaceChildren(...outlines, pin, ...numbers, north);
-  document.querySelector('#building-results-place').textContent = place.address;
-  buildingOptions.replaceChildren(buttonRow('검색 위치를 중심으로 분석', () => choose(place.origin)), ...rows);
-  buildingResults.hidden = false;
-}
-
 addressInput.oninput = () => {
   chosenLocation = null;
   showSearchResults([]);
-  buildingResults.hidden = true;
 };
 
 form.onsubmit = async event => {
@@ -3326,8 +3198,8 @@ form.onsubmit = async event => {
  const radius = radiusInput.valueAsNumber;
  const button = form.querySelector('button');
  if (button.disabled || !form.reportValidity()) return;
- if (!query) {
-  statusBox.textContent = '주소나 상호명을 입력하세요.';
+ if (!/\d+(?:\s*-\s*\d+)?\s*(?:번지)?(?:\s*\([^)]*\))?$/.test(query)) {
+  statusBox.textContent = '지번이나 건물번호가 포함된 주소를 입력하세요.';
   return;
  }
  if (!Number.isSafeInteger(radius) || radius < 1) {
@@ -3336,11 +3208,9 @@ form.onsubmit = async event => {
  }
  button.disabled = addressInput.readOnly = radiusInput.readOnly = true;
  for (const choice of searchResults.querySelectorAll('button')) choice.disabled = true;
- for (const choice of buildingOptions.querySelectorAll('button')) choice.disabled = true;
- buildingResults.setAttribute('aria-busy', 'true');
  const location = chosenLocation;
  chosenLocation = null;
- statusBox.textContent = '주소 또는 장소를 검색하고 있습니다…';
+ statusBox.textContent = '주소를 검색하고 있습니다…';
  try {
   const isSample = norm(query) === norm(sample);
   const sameQuery = Boolean(loadedMap && norm(query) === norm(loadedMap.query) &&
@@ -3357,26 +3227,15 @@ form.onsubmit = async event => {
      const results = await locateAddresses(query);
      if (!results.length) {
       showSearchResults([]);
-      throw Error('검색 결과가 없습니다. 도로명과 건물번호를 함께 입력하거나 상호명에 지역명을 붙여 검색해 보세요.');
+      throw Error('일치하는 주소를 찾지 못했습니다. 시·군·구와 지번 또는 도로명과 건물번호를 확인해 주세요.');
      }
      const exact = results.filter(result => result.exactAddress);
      if (exact.length === 1) match = exact[0];
      else if (results.length === 1 && results[0].score >= 95) match = results[0];
      else {
       showSearchResults(exact.length > 1 ? exact : results);
-      statusBox.textContent = '분석할 장소를 검색 결과에서 선택하세요.';
+      statusBox.textContent = '분석할 주소를 검색 결과에서 선택하세요.';
       searchResults.querySelector('button')?.focus();
-      return;
-     }
-    }
-    if (match.isPlace) {
-     buildingResults.hidden = true;
-     statusBox.textContent = '검색 위치 주변의 건물을 확인하고 있습니다…';
-     const buildings = await nearbyPlaceBuildings(match.origin);
-     if (buildings.length > 1) {
-      showBuildingResults(match, buildings);
-      statusBox.textContent = '분석할 건물을 선택하세요.';
-      buildingOptions.querySelector('button')?.focus();
       return;
      }
     }
@@ -3403,8 +3262,6 @@ form.onsubmit = async event => {
  } finally {
   button.disabled = addressInput.readOnly = radiusInput.readOnly = false;
   for (const choice of searchResults.querySelectorAll('button')) choice.disabled = false;
-  for (const choice of buildingOptions.querySelectorAll('button')) choice.disabled = false;
-  buildingResults.setAttribute('aria-busy', 'false');
  }
 };
 </script></html>
