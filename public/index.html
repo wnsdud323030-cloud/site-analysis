@@ -1461,23 +1461,20 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     const thematic = new Set(Object.keys(analysisLabels));
     const title = '<title>대지분석 분해도</title>';
     const left = -325, width = 830, height = bottom - top;
-    const frame = '<rect x="' + left + '" y="' + top + '" width="' + width + '" height="' + height + '" fill="#fff"/>';
+    const right = left + width - mapFrameInset;
+    const frame = '<rect class="stack-paper" x="' + left + '" y="' + top + '" width="' + width + '" height="' + height + '" fill="#fff"/>';
     const guide = '<path d="M-205 0V' + planes.at(-1).y + 'M205 0V' + planes.at(-1).y +
       '" fill="none" stroke="#acb5af" stroke-width="1.2" stroke-dasharray="5 5"/>';
-    const compass = '<g transform="translate(474 ' + (top + 32) + ')" fill="#214e40" color="#214e40" font-family="sans-serif">' +
-      northArrowMarkup(camera) + '</g>';
-    const scale = '<g fill="#214e40" font-family="sans-serif">' + scaleBar(radius, 474, bottom - 42, '#214e40') + '</g>';
-    let credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
-    if (useOfficialBuildings && modes.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
-    if (parcels.credit && modes.includes('parcels')) credits.push(parcels.credit);
-    const creditsMarkup = credits.map((credit, index) => '<text x="-299" y="' + (bottom - 30 + index * 10) +
-      '" font-size="9" fill="#214e40" font-family="sans-serif">' + credit + '</text>').join('');
+    const compass = '<g class="stack-north" transform="translate(' + right + ' ' + (top + mapFrameInset + 13) +
+      ')" fill="#214e40" color="#214e40" font-family="sans-serif">' + northArrowMarkup(camera) + '</g>';
+    const scale = '<g fill="#214e40" font-family="sans-serif">' +
+      scaleBar(radius, right, bottom - mapFrameInset - 4, '#214e40') + '</g>';
     explodedSvg.setAttribute('viewBox', [left, top, width, height].join(' '));
     explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
       frame + guide + compass + planes.map(plane => explodedLayerMarkup(
         plane, plan, thematic.has(plane.mode) ? themeLayer(plane.mode, analysisData, radius) : null,
         results.get(plane.mode), axonometricBuildings, camera
-      )).join('') + scale + creditsMarkup;
+      )).join('') + scale;
     applyMapColors(explodedSvg);
     const unavailable = [...results].filter(([, result]) => result.unavailable).map(([mode]) => explodedLayerLabels[mode]);
     stackStatus.textContent = unavailable.length ? '자료 없음 · ' + unavailable.join(', ') : '';
@@ -1615,10 +1612,17 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (showExploded) {
       if (!stackReady) return;
       const copy = explodedSvg.cloneNode(true);
-      const {width, height} = explodedSvg.viewBox.baseVal;
+      const {x, y, width, height} = explodedSvg.viewBox.baseVal;
+      const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
+      if (useOfficialBuildings && explodedLayers.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
+      if (parcels.credit && explodedLayers.includes('parcels')) credits.push(parcels.credit);
+      const exportHeight = height + 14 + credits.length * 14;
       copy.removeAttribute('class');
+      copy.setAttribute('viewBox', [x, y, width, exportHeight].join(' '));
       copy.setAttribute('width', width);
-      copy.setAttribute('height', height);
+      copy.setAttribute('height', exportHeight);
+      copy.querySelector('.stack-paper').setAttribute('height', exportHeight);
+      appendMapCredits(copy, credits, x + mapFrameInset, y + height + 15);
       try {
         await downloadMapSvg(copy, address + '_' + radius + 'm_분해도', useOfficialBuildings);
       } catch {
@@ -1641,18 +1645,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     copy.setAttribute('width', width);
     copy.setAttribute('height', height);
     copy.querySelector('.map-paper').setAttribute('height', height);
-    const creditGroup = document.createElementNS(svgNamespace, 'g');
-    creditGroup.setAttribute('font-family', 'sans-serif');
-    creditGroup.setAttribute('font-size', '10');
-    creditGroup.setAttribute('fill', '#214e40');
-    credits.forEach((credit, index) => {
-      const line = document.createElementNS(svgNamespace, 'text');
-      line.setAttribute('x', frameLeft + mapFrameInset);
-      line.setAttribute('y', 351 + index * 14);
-      line.textContent = credit;
-      creditGroup.append(line);
-    });
-    copy.append(creditGroup);
+    appendMapCredits(copy, credits, frameLeft + mapFrameInset, 351);
     try {
       const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
       const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
@@ -1665,6 +1658,21 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
   editorHost.append(card);
   update();
+}
+
+function appendMapCredits(copy, credits, x, y) {
+  const creditGroup = document.createElementNS(svgNamespace, 'g');
+  creditGroup.setAttribute('font-family', 'sans-serif');
+  creditGroup.setAttribute('font-size', '10');
+  creditGroup.setAttribute('fill', '#214e40');
+  credits.forEach((credit, index) => {
+    const line = document.createElementNS(svgNamespace, 'text');
+    line.setAttribute('x', x);
+    line.setAttribute('y', y + index * 14);
+    line.textContent = credit;
+    creditGroup.append(line);
+  });
+  copy.append(creditGroup);
 }
 
 async function downloadMapSvg(svg, name, renderOfficialBuildings) {
