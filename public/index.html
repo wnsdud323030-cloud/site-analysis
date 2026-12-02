@@ -994,23 +994,91 @@ function sunlightRay([east, south, up], cellMetres, maxHeight) {
   return steps;
 }
 
-function sunlightSurface({origin, solarBuildings}, radius, date) {
+function renderSunlightGradient(hours, open, buildings, colors) {
+  const gridSize = sunlightGridSize;
+  const resolution = 1200;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = resolution;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(resolution, resolution);
+  const pixels = image.data;
+  const stops = colors.map(color => [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16)));
+  const ramp = Array.from({length:256}, (_, index) => {
+    const value = index * (stops.length - 1) / 255;
+    const left = Math.floor(value);
+    const right = Math.min(left + 1, stops.length - 1);
+    return stops[left].map((channel, band) => Math.round(channel + (stops[right][band] - channel) * (value - left)));
+  });
+  const samples = Array.from({length:resolution}, (_, pixel) => {
+    const coord = Math.max(0, Math.min(gridSize - 1, (pixel + .5) * gridSize / resolution - .5));
+    const left = Math.floor(coord);
+    return [left, Math.min(left + 1, gridSize - 1), coord - left];
+  });
+  for (let y = 0, pixel = 0; y < resolution; y++) {
+    const [upper, lower, vertical] = samples[y];
+    for (let x = 0; x < resolution; x++, pixel += 4) {
+      const [left, right, horizontal] = samples[x];
+      const tl = upper * gridSize + left, tr = upper * gridSize + right;
+      const bl = lower * gridSize + left, br = lower * gridSize + right;
+      const wTL = (1 - horizontal) * (1 - vertical) * open[tl];
+      const wTR = horizontal * (1 - vertical) * open[tr];
+      const wBL = (1 - horizontal) * vertical * open[bl];
+      const wBR = horizontal * vertical * open[br];
+      const weight = wTL + wTR + wBL + wBR;
+      const sunlight = weight ? (wTL * hours[tl] + wTR * hours[tr] + wBL * hours[bl] + wBR * hours[br]) / weight : 0;
+      // The five swatches are centered at 1, 3, 5, 7 and 9 hours.
+      const shade = Math.max(0, Math.min(255, Math.round((sunlight - 1) * 255 / 8)));
+      const [red, green, blue] = ramp[shade];
+      pixels[pixel] = red;
+      pixels[pixel + 1] = green;
+      pixels[pixel + 2] = blue;
+      pixels[pixel + 3] = weight ? 255 : 0;
+    }
+  }
+  context.putImageData(image, 0, 0);
+
+  // Draw footprints at export resolution so their edges stay distinct from the color interpolation.
+  const scale = resolution / (2 * mapRadius);
+  context.setTransform(scale, 0, 0, scale, resolution / 2, resolution / 2);
+  context.fillStyle = '#d9d8d1';
+  for (const {rings} of buildings) {
+    context.beginPath();
+    for (const [start, ...rest] of rings) {
+      if (!start) continue;
+      context.moveTo(...start);
+      for (const vertex of rest) context.lineTo(...vertex);
+      context.closePath();
+    }
+    context.fill('evenodd');
+  }
+
+  return '<image class="sunlight-gradient" x="' + -mapRadius + '" y="' + -mapRadius +
+    '" width="' + 2 * mapRadius + '" height="' + 2 * mapRadius +
+    '" href="' + canvas.toDataURL('image/png') + '"/>';
+}
+
+function sunlightSurface({origin, solarBuildings, buildings}, radius, date) {
   const size = sunlightGridSize;
-  const step = 2 * mapRadius / size;
   const cellMetres = 2 * radius / size;
   const day = new Date(date + 'T00:00:00Z');
   const heights = sunlightBuildingGrid(solarBuildings);
   const maxHeight = heights.reduce((highest, height) => Math.max(highest, height), 0);
   const hours = new Float32Array(size * size);
+  const open = new Uint8Array(size * size);
+  for (let row = 0; row < size; row++) {
+    for (let col = 0; col < size; col++) {
+      const index = row * size + col;
+      open[index] = !heights[index] && Math.hypot(col + .5 - size / 2, row + .5 - size / 2) <= size / 2 + 1;
+    }
+  }
   for (let minute = sunlightStepMinutes / 2; minute < 1440; minute += sunlightStepMinutes) {
     const direction = solarDirection(origin, day, minute);
     if (direction[2] <= 0) continue;
     const ray = sunlightRay(direction, cellMetres, maxHeight);
     for (let row = 0; row < size; row++) {
       for (let col = 0; col < size; col++) {
-        if (Math.hypot(col + .5 - size / 2, row + .5 - size / 2) > size / 2 + 1) continue;
         const index = row * size + col;
-        if (heights[index]) continue;
+        if (!open[index]) continue;
         let shaded = false;
         for (const offset of ray) {
           const x = col + offset.col, y = row + offset.row;
@@ -1022,26 +1090,18 @@ function sunlightSurface({origin, solarBuildings}, radius, date) {
     }
   }
 
-  const paths = Array.from({length: sunlightBands.length + 1}, () => []);
-  const bandAt = index => heights[index] ? sunlightBands.length :
-    Math.min(sunlightBands.length - 1, Math.floor(hours[index] / 2));
-  for (let row = 0; row < size; row++) {
-    let start = 0;
-    while (start < size) {
-      const band = bandAt(row * size + start);
-      let end = start + 1;
-      while (end < size && bandAt(row * size + end) === band) end++;
-      const x = start * step - mapRadius, y = row * step - mapRadius, width = (end - start) * step;
-      paths[band].push('M' + x + ' ' + y + 'h' + width + 'v' + step + 'h-' + width + 'Z');
-      start = end;
-    }
-  }
-  const markup = paths.map((parts, index) => parts.length ?
-    '<path fill="' + (sunlightBands[index]?.[1] ?? '#d9d8d1') + '" d="' + parts.join('') + '"' +
-    colorAttributes(sunlightBands[index] ? 'sunlight/' + sunlightBands[index][0] : '') + '/>' : '').join('');
+  let lastPalette, markup;
   const known = solarBuildings.filter(feature => feature.levels != null).length;
   return {
-    markup: '<g class="sunlight-bands" shape-rendering="crispEdges">' + markup + '</g>',
+    get markup() {
+      const colors = sunlightBands.map(([label, color]) => mapColorOverrides.get('sunlight/' + label) ?? color);
+      const palette = colors.join(',');
+      if (palette !== lastPalette) {
+        markup = renderSunlightGradient(hours, open, buildings, colors);
+        lastPalette = palette;
+      }
+      return markup;
+    },
     legend: analysisLegend('sunlight', '직사광을 받는 시간', sunlightBands, date + ' · KST · 30분 간격'),
     caption: '맑은 날, 평지 기준의 예상 직사광 시간입니다. 건물은 층당 3m, 층수 미등록 건물은 6m로 가정합니다. ' +
       '층수 확인 ' + known.toLocaleString('ko-KR') + ' / ' + solarBuildings.length.toLocaleString('ko-KR') +
@@ -1949,6 +2009,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   const buildingLayer = svg.querySelector('.editor-buildings');
   const underlay = svg.querySelector('.analysis-underlay');
   const surface = svg.querySelector('.analysis-surface');
+  let displayedSunlight = '';
   let loadingSurface = false;
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
@@ -2096,6 +2157,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     roadLayer.innerHTML = theme.roads;
     buildingLayer.innerHTML = theme.buildings;
     underlay.innerHTML = theme.underlay;
+    displayedSunlight = '';
     surface.innerHTML = selectedAnalysis === 'nature' ? analysisData.naturalLandscape() : '';
     for (const layer of ['green', 'water']) {
       plan.querySelector('[data-analysis-context="' + layer + '"]').setAttribute(
@@ -2121,7 +2183,6 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
     if (mode === 'sunlight') {
       const result = currentSunlight();
-      surface.innerHTML = result.markup;
       setAnalysisLegend(result.legend);
       description.textContent = result.caption;
     }
@@ -2313,6 +2374,13 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
 
   function update() {
     const showStack = showExploded;
+    if (!showStack && select.value === 'sunlight') {
+      const markup = currentSunlight().markup;
+      if (displayedSunlight !== markup) {
+        surface.innerHTML = markup;
+        displayedSunlight = markup;
+      }
+    }
     const show3D = showAxonometric;
     const camera = show3D ? mapCamera(mapViewpoints.axonometric) : null;
     viewpointControls.hidden = !showStack && !show3D;
