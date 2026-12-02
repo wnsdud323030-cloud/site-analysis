@@ -4,6 +4,11 @@
 
 .search-form{align-items:center;flex-wrap:wrap}
 .search-form>input{flex:1 1 230px}
+.search-results{margin:0 0 16px;padding:0;list-style:none;display:grid;gap:6px}
+.search-results[hidden]{display:none}
+.search-results button{width:100%;text-align:left;background:#fff;color:#172b26;padding:8px 12px}
+.search-results button:hover{border-color:#326753;background:#edf4ef}
+.search-results button:disabled{cursor:wait}
 .radius-field{display:flex;align-items:center;gap:7px;white-space:nowrap}
 .radius-field input{width:100px}
 .editor-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -99,12 +104,13 @@
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
 .parcel-settings-links{font-size:14px;margin:8px 0}
 #parcel-status{margin:6px 0 0}
-</style><main><header>SITE ANALYSIS DIAGRAM</header><h1>대지 분석 다이어그램</h1><p>주소와 분석 반경을 입력해 주변 건물과 도로를 확인하세요.</p>
+</style><main><header>SITE ANALYSIS DIAGRAM</header><h1>대지 분석 다이어그램</h1><p>주소나 상호명을 검색해 주변 건물과 도로를 확인하세요.</p>
 <form class="search-form">
-  <input id="address" aria-label="국내 주소" required value="경상남도 창원시 성산구 상남동 70-5">
+  <input id="address" aria-label="주소 또는 상호명" placeholder="지번·도로명 주소 또는 상호명" autocomplete="off" required>
   <label class="radius-field">반경 <input id="radius" type="number" min="1" step="1" value="300" required> m</label>
   <button>분석하기</button>
 </form><div id="status" role="status"></div>
+<ul class="search-results" id="address-results" aria-label="주소 및 장소 검색 결과" hidden></ul>
 <details class="parcel-settings">
   <summary>필지 경계</summary>
   <p class="parcel-settings-links"><a href="https://www.data.go.kr/data/15123899/openapi.do" target="_blank" rel="noopener">국토교통부 연속지적도형정보</a></p>
@@ -130,7 +136,7 @@ const sampleRadius = 300;
 // 지도 그림에서 원의 크기는 고정하고, 실제 거리를 이 좌표계로 환산합니다.
 const mapRadius = 300;
 const sampleMap = { query: sample, address: sample, origin: center, ways: original, buildingRelations: [], greens: null, waterAreas: [], waterways: [], publicPlaces: [], radius: sampleRadius, source: '저장된 지도 · 녹지·수공간 미포함' };
-let loadedMap = sampleMap;
+let loadedMap = null;
 let displayedRadius = sampleRadius;
 let annotationState = {items: [], open: false, selected: null, nextId: 1};
 const parcelFileInput = document.querySelector('#parcel-file');
@@ -3072,6 +3078,7 @@ function updateParcelStatus(data) {
 }
 
 async function refreshParcelBoundaries() {
+ if (!loadedMap) return;
  if (coversParcels(parcelData, loadedMap.origin, displayedRadius)) {
   updateParcelStatus(parcelData);
   return;
@@ -3106,8 +3113,12 @@ parcelFileInput.onchange = async () => {
   if (!boundaries.length) throw Error('좌표계가 WGS84인 필지 GeoJSON 파일을 선택하세요.');
   parcelData = {boundaries, credit:'필지: 불러온 GeoJSON 파일 (참고용)'};
   parcelToggle.checked = true;
-  render(loadedMap, displayedRadius);
-  updateParcelStatus(parcelData);
+  if (loadedMap) {
+   render(loadedMap, displayedRadius);
+   updateParcelStatus(parcelData);
+  } else {
+   parcelStatus.textContent = '필지 파일을 불러왔습니다. 주소나 상호명을 검색하면 지도에 표시됩니다.';
+  }
  } catch (error) {
   if (request === parcelRequest) parcelStatus.textContent = error instanceof SyntaxError ? 'GeoJSON 파일을 읽지 못했습니다.' : error.message;
  } finally {
@@ -3124,13 +3135,65 @@ parcelToggle.onchange = () => {
 };
 if (!parcelEndpoint) parcelStatus.textContent = '공개 사이트에서는 자동으로 불러옵니다. 이 파일에서는 필지 좌표 파일을 사용하세요.';
 
-async function locateAddress(q){
-  const args=new URLSearchParams({SingleLine:q,sourceCountry:'KOR',langCode:'ko',f:'json',outFields:'LongLabel,Addr_type'});
-  const data=await (await response('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?'+args)).json();
-  const match=data.candidates?.find(c=>['PointAddress','Subaddress','StreetAddress'].includes(c.attributes.Addr_type)&&[c.address,c.attributes.LongLabel].some(a=>a&&norm(a).endsWith(norm(q)))&&c.score>=95);
-  if(!match)throw Error('일치하는 주소를 찾지 못했습니다. 시·군·구와 번지를 포함한 전체 주소를 입력하세요.');
-  return {address: match.address, origin: [match.location.x, match.location.y]};
+const searchResults = document.querySelector('#address-results');
+const addressTypes = new Set(['PointAddress', 'Subaddress', 'StreetAddress']);
+let chosenLocation = null;
+
+function mapSearchCandidates(candidates, query) {
+  const queryKey = norm(query).toLowerCase();
+  const results = [];
+  const seen = new Set();
+  for (const candidate of candidates ?? []) {
+    const attributes = candidate.attributes ?? {};
+    const isAddress = addressTypes.has(attributes.Addr_type);
+    if (!isAddress && attributes.Addr_type !== 'POI') continue;
+    const {x, y} = candidate.location ?? {};
+    const address = attributes.LongLabel || candidate.address;
+    if (![x, y, candidate.score].every(Number.isFinite) || !address || candidate.score < 80) continue;
+    const key = x.toFixed(5) + ',' + y.toFixed(5);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const sameAddress = isAddress && [candidate.address, attributes.LongLabel, attributes.Match_addr].some(value => {
+      const normalized = norm(value ?? '').toLowerCase();
+      return normalized === queryKey || normalized.endsWith(queryKey);
+    });
+    const name = attributes.PlaceName;
+    const label = name && !norm(address).includes(norm(name)) ? name + ' · ' + address : address;
+    results.push({address:label, origin:[x, y], exactAddress:sameAddress && candidate.score >= 95, score:candidate.score});
+  }
+  return results.sort((a, b) => Number(b.exactAddress) - Number(a.exactAddress) || b.score - a.score).slice(0, 8);
 }
+
+async function locateAddresses(query) {
+  const args = new URLSearchParams({
+    SingleLine:query, sourceCountry:'KOR', langCode:'ko', f:'json', maxLocations:'15',
+    outFields:'LongLabel,Match_addr,Addr_type,PlaceName'
+  });
+  const data = await (await response('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?' + args)).json();
+  if (data.error) throw Error('주소 검색 서비스 응답 오류입니다. 잠시 후 다시 시도해 주세요.');
+  return mapSearchCandidates(data.candidates, query);
+}
+
+function showSearchResults(locations) {
+  searchResults.replaceChildren(...locations.map(location => {
+    const row = document.createElement('li');
+    const choice = document.createElement('button');
+    choice.type = 'button';
+    choice.textContent = location.address;
+    choice.onclick = () => {
+      chosenLocation = location;
+      form.requestSubmit();
+    };
+    row.append(choice);
+    return row;
+  }));
+  searchResults.hidden = !locations.length;
+}
+
+addressInput.oninput = () => {
+  chosenLocation = null;
+  showSearchResults([]);
+};
 
 form.onsubmit = async event => {
  event.preventDefault();
@@ -3138,15 +3201,23 @@ form.onsubmit = async event => {
  const radius = radiusInput.valueAsNumber;
  const button = form.querySelector('button');
  if (button.disabled || !form.reportValidity()) return;
+ if (!query) {
+  statusBox.textContent = '주소나 상호명을 입력하세요.';
+  return;
+ }
  if (!Number.isSafeInteger(radius) || radius < 1) {
   statusBox.textContent = '반경을 1 m 이상의 정수로 입력하세요.';
   return;
  }
  button.disabled = addressInput.readOnly = radiusInput.readOnly = true;
- statusBox.textContent = '주소를 확인하고 있습니다…';
+ for (const choice of searchResults.querySelectorAll('button')) choice.disabled = true;
+ const location = chosenLocation;
+ chosenLocation = null;
+ statusBox.textContent = '주소 또는 장소를 검색하고 있습니다…';
  try {
   const isSample = norm(query) === norm(sample);
-  const sameQuery = norm(query) === norm(loadedMap.query);
+  const sameQuery = Boolean(loadedMap && norm(query) === norm(loadedMap.query) &&
+    (!location || location.origin.every((coordinate, index) => coordinate === loadedMap.origin[index])));
   let nextMap = loadedMap;
   if (sameQuery && loadedMap.greens !== null && radius <= loadedMap.radius) {
    if (loadedMap.officialBuildings === null) {
@@ -3154,8 +3225,24 @@ form.onsubmit = async event => {
     nextMap = {...loadedMap, officialBuildings};
    }
   } else {
-    const {address, origin} = isSample ? {address: sample, origin: center}
-     : sameQuery ? loadedMap : await locateAddress(query);
+    let match = location ?? (isSample ? {address:sample, origin:center} : sameQuery ? loadedMap : null);
+    if (!match) {
+     const results = await locateAddresses(query);
+     if (!results.length) {
+      showSearchResults([]);
+      throw Error('검색 결과가 없습니다. 도로명과 건물번호를 함께 입력하거나 상호명에 지역명을 붙여 검색해 보세요.');
+     }
+     const exact = results.filter(result => result.exactAddress);
+     if (exact.length === 1) match = exact[0];
+     else if (results.length === 1 && results[0].score >= 95) match = results[0];
+     else {
+      showSearchResults(exact.length > 1 ? exact : results);
+      statusBox.textContent = '분석할 장소를 검색 결과에서 선택하세요.';
+      searchResults.querySelector('button')?.focus();
+      return;
+     }
+    }
+    const {address, origin} = match;
     statusBox.textContent = '반경 '+radius.toLocaleString('ko-KR')+' m의 지도 데이터를 읽고 있습니다…';
     try {
      const requestedRadius = isSample ? Math.max(radius, sampleRadius) : radius;
@@ -3167,7 +3254,7 @@ form.onsubmit = async event => {
      nextMap = sampleMap;
     }
   }
-  if (nextMap.origin.some((value, index) => value !== loadedMap.origin[index])) {
+  if (!loadedMap || nextMap.origin.some((value, index) => value !== loadedMap.origin[index])) {
    annotationState = {items: [], open: annotationState.open, selected: null, nextId: 1};
   }
   loadedMap = nextMap;
@@ -3177,8 +3264,7 @@ form.onsubmit = async event => {
   statusBox.textContent = error.message === 'Failed to fetch' ? '지도 서비스에 연결할 수 없습니다. 인터넷 연결을 확인하세요.' : error.message;
  } finally {
   button.disabled = addressInput.readOnly = radiusInput.readOnly = false;
+  for (const choice of searchResults.querySelectorAll('button')) choice.disabled = false;
  }
 };
-render(sampleMap,sampleRadius);
-form.requestSubmit();
 </script></html>
