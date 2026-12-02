@@ -1176,6 +1176,7 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
 }
 
 const annotationKinds = {arrow: '화살표', circle: '원', rectangle: '사각형', text: '텍스트'};
+const annotationStrokeDefault = {arrow: 2.5, circle: 1.6, rectangle: 1.6};
 const annotationShapePaths = {
   circle: 'M10 10A10 10 0 1 1-10 10A10 10 0 1 1 10 10Z',
   rectangle: 'M-10 3H10V17H-10Z'
@@ -1203,7 +1204,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
     return element;
   };
   layer.replaceChildren();
-  for (const {id, kind, position, end, color, size, text, rotation = 0} of items) {
+  for (const {id, kind, position, end, color, size, text, rotation = 0, strokeWidth = annotationStrokeDefault[kind]} of items) {
     const [x, y] = position.map(value => value * scale);
     const group = make('g', {'data-annotation':id});
     if (id === selected) group.setAttribute('data-selected-annotation', '');
@@ -1211,14 +1212,15 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       const [endX, endY] = rotatedArrowEnd(position, end, rotation).map(value => value * scale);
       const length = Math.hypot(endX - x, endY - y);
       const angle = Math.atan2(endY - y, endX - x) * 180 / Math.PI;
-      const head = Math.min(size * .55, length * .55);
+      const head = size * .55;
+      const shaftEnd = -Math.min(length, head / 2);
       group.setAttribute('transform', groundTransform + 'translate(' + endX + ' ' + endY + ') rotate(' + angle + ')');
       if (interactive) group.append(make('path', {
         d:'M' + -length + ' 0H0', fill:'none', stroke:'transparent',
-        'stroke-width':Math.max(16, size / 4), 'pointer-events':'stroke', 'data-annotation-hit':''
+        'stroke-width':Math.max(16, strokeWidth), 'pointer-events':'stroke', 'data-annotation-hit':''
       }));
       group.append(
-        make('path', {d:'M' + -length + ' 0H' + -head / 2, fill:'none', stroke:color, 'stroke-width':Math.max(1.5, size / 8), 'stroke-linecap':'round'}),
+        make('path', {d:'M' + -length + ' 0H' + shaftEnd, fill:'none', stroke:color, 'stroke-width':strokeWidth, 'stroke-linecap':'round'}),
         make('path', {d:'M0 0L' + -head + ' ' + head * .5 + 'V' + -head * .5 + 'Z', fill:color})
       );
     } else if (kind === 'text') {
@@ -1233,7 +1235,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       if (interactive) group.append(make('rect', {
         x:-14, y:-4, width:28, height:28, fill:'transparent', 'data-annotation-hit':''
       }));
-      group.append(make('path', {d:annotationShapePaths[kind], fill:'none', stroke:color, 'stroke-width':Math.max(1.6, 24 / size), 'stroke-linejoin':'round'}));
+      group.append(make('path', {d:annotationShapePaths[kind], fill:'none', stroke:color, 'stroke-width':strokeWidth / (size / 20), 'stroke-linejoin':'round'}));
     }
     layer.append(group);
   }
@@ -1246,10 +1248,10 @@ function setupMapAnnotations(card, svg, scale, state) {
   const layer = svg.querySelector('.map-annotations');
   const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['list', 'text', 'text-label', 'color', 'size', 'rotation', 'plane', 'add', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'stroke', 'stroke-label', 'rotation', 'plane', 'add', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
-  const {list, text, color, size, rotation, plane, add, remove, cancel, status} = elements;
+  const {list, text, color, size, stroke, rotation, plane, add, remove, cancel, status} = elements;
   let kind = state.items.find(item => item.id === state.selected)?.kind ?? 'arrow';
   let drag = null;
   let editable = false;
@@ -1282,6 +1284,7 @@ function setupMapAnnotations(card, svg, scale, state) {
   const updateControls = () => {
     const item = selected();
     elements['text-label'].hidden = kind !== 'text';
+    elements['stroke-label'].hidden = kind === 'text';
     remove.disabled = !item;
     updatePreviews();
     redraw();
@@ -1306,6 +1309,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       kind = item.kind;
       color.value = item.color;
       size.value = item.size;
+      stroke.value = item.strokeWidth ?? annotationStrokeDefault[kind] ?? 2.5;
       rotation.value = item.rotation ?? 0;
       updatePlaneChoices(item.explodedPlane ?? '');
       text.value = item.text ?? '';
@@ -1322,24 +1326,29 @@ function setupMapAnnotations(card, svg, scale, state) {
   for (const button of palette) button.onclick = () => {
     kind = button.dataset.annotationKind;
     rotation.value = 0;
+    stroke.value = annotationStrokeDefault[kind] ?? 2.5;
     updatePlaneChoices('');
     select(null);
     text.value = '';
     if (kind === 'text') text.focus();
     else add.click();
   };
+  const validNumber = input => input.validity.valid && Number.isFinite(input.valueAsNumber);
+  const validateDimensions = () => size.reportValidity() && validNumber(size)
+    && (kind === 'text' || (stroke.reportValidity() && validNumber(stroke)));
   const edit = () => {
     const item = selected();
     if (!item) return;
     item.color = color.value;
-    if (size.validity.valid && Number.isFinite(size.valueAsNumber)) item.size = size.valueAsNumber;
+    if (validNumber(size)) item.size = size.valueAsNumber;
+    if (kind !== 'text' && validNumber(stroke)) item.strokeWidth = stroke.valueAsNumber;
     if (item.kind === 'text' && text.value.trim()) {
       item.text = text.value.trim();
       refreshList();
     }
     redraw();
   };
-  color.oninput = size.oninput = text.oninput = edit;
+  color.oninput = size.oninput = stroke.oninput = text.oninput = edit;
   rotation.oninput = () => {
     updatePreviews();
     const item = selected();
@@ -1358,11 +1367,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       text.focus();
       return;
     }
-    if (!size.reportValidity() || !Number.isFinite(size.valueAsNumber)) {
-      status.textContent = '8~72 사이의 크기를 입력하세요.';
-      size.focus();
-      return;
-    }
+    if (!validateDimensions()) return;
     select(null);
     setAction('add', kind === 'arrow' ? '지도에서 화살표의 시작점을 클릭하세요.' : '지도에서 놓을 위치를 클릭하세요.');
     svg.focus({preventScroll:true});
@@ -1500,7 +1505,7 @@ function setupMapAnnotations(card, svg, scale, state) {
         }
         if (Math.hypot(x - arrowStart[0] * scale, y - arrowStart[1] * scale) < 4) return;
       }
-      if (!size.reportValidity() || !Number.isFinite(size.valueAsNumber)) return;
+      if (!validateDimensions()) return;
       if (!rotation.reportValidity()) return;
       if (kind === 'text' && !text.value.trim()) {
         status.textContent = '지도에 넣을 글을 입력하세요.';
@@ -1510,7 +1515,8 @@ function setupMapAnnotations(card, svg, scale, state) {
       const item = {
         id: state.nextId++, kind: kind, position: arrowStart ?? position,
         end: arrowStart ? position : null, color: color.value, size: size.valueAsNumber, rotation: readRotation(),
-        text: kind === 'text' ? text.value.trim() : '', explodedPlane: plane.value
+        text: kind === 'text' ? text.value.trim() : '', explodedPlane: plane.value,
+        strokeWidth: kind === 'text' ? undefined : stroke.valueAsNumber
       };
       state.items.push(item);
       refreshList();
@@ -1626,7 +1632,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <label>분해도 표시 층 <select data-annotation-plane></select></label>
           <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
           <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
-          <label>크기 <input type="number" min="8" max="72" step="1" value="20" data-annotation-size></label>
+          <label>크기 <input type="number" min="8" step="any" value="20" data-annotation-size required></label>
+          <label data-annotation-stroke-label>선 두께
+            <input type="number" min="0.1" step="any" value="2.5" data-annotation-stroke required>
+          </label>
           <button type="button" data-annotation-remove disabled>삭제</button>
         </div>
       </fieldset>
