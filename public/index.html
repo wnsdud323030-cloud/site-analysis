@@ -121,7 +121,7 @@
 <div id="editor-host"></div>
 <footer>
   <div>중심점은 검색한 주소의 위치입니다.</div>
-  <div>주소 검색 · Esri</div>
+  <div>주소 및 장소 검색 · Esri / 브이월드</div>
   <div>도로·녹지·수공간 · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors (ODbL)</a></div>
   <div>건물 · <a href="https://www.arcgis.com/home/item.html?id=b2c7a37bac8d4e40a85435b3f3d96d05">행정안전부 주소기반산업지원서비스 / Esri Korea</a></div>
   <div>필지 · <a href="https://www.data.go.kr/data/15123899/openapi.do">국토교통부 연속지적도</a> · 브이월드 (참고용)</div>
@@ -3171,7 +3171,12 @@ async function locateAddresses(query) {
   });
   const data = await (await response('https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?' + args)).json();
   if (data.error) throw Error('주소 검색 서비스 응답 오류입니다. 잠시 후 다시 시도해 주세요.');
-  return mapSearchCandidates(data.candidates, query);
+  const candidates = mapSearchCandidates(data.candidates, query);
+  if (candidates.length || !parcelEndpoint) return candidates;
+  const endpoint = new URL(parcelEndpoint, location.href);
+  endpoint.search = new URLSearchParams({layer:'places', q:query});
+  const result = await (await response(endpoint, 12000)).json();
+  return result.places ?? [];
 }
 
 function showSearchResults(locations) {
