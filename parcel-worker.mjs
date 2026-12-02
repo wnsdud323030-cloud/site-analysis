@@ -1,5 +1,20 @@
 const parcelRoute = '/api/parcels';
 const vworldUrl = 'https://api.vworld.kr/req/data';
+const zoningDatasets = [
+  ['LT_C_UQ111', 'urban'],
+  ['LT_C_UQ112', 'managed'],
+  ['LT_C_UQ113', 'agricultural'],
+  ['LT_C_UQ114', 'conservation']
+];
+
+function urbanZone(properties) {
+  const values = Object.values(properties ?? {}).filter(value => typeof value === 'string');
+  const code = values.map(value => value.match(/UQA([1-4])\d{2}/i)?.[1]).find(Boolean);
+  if (code) return { 1: 'residential', 2: 'commercial', 3: 'industrial', 4: 'green' }[code];
+  const labels = [['주거지역', 'residential'], ['상업지역', 'commercial'], ['공업지역', 'industrial'], ['녹지지역', 'green']];
+  const label = labels.find(([name]) => values.some(value => value.replace(/\s/g, '').includes(name)));
+  return label?.[1] ?? 'urban';
+}
 
 export default {
   async fetch(request, env) {
@@ -23,13 +38,18 @@ export default {
       return json({ error: 'method_not_allowed' }, 405, headers);
     }
 
+    const layer = url.searchParams.get('layer') ?? 'parcels';
+    if (layer !== 'parcels' && layer !== 'zoning') return json({ error: 'unknown_layer' }, 400, headers);
     const bounds = parcelBounds(url.searchParams);
     if (!bounds) return json({ error: 'invalid_coordinates_or_radius' }, 400, headers);
     if (!env.VWORLD_API_KEY?.trim()) return json({ error: 'parcel_service_not_configured' }, 503, headers);
 
     try {
       const domain = env.VWORLD_DOMAIN?.trim() || url.origin;
-      const features = await queryVworld(bounds, env.VWORLD_API_KEY.trim(), domain);
+      const key = env.VWORLD_API_KEY.trim();
+      const features = layer === 'zoning'
+        ? (await Promise.all(zoningDatasets.map(([dataset, zone]) => queryVworld(bounds, key, domain, dataset, zone)))).flat()
+        : await queryVworld(bounds, key, domain);
       headers.set('Cache-Control', 'public, max-age=300');
       return json({ type: 'FeatureCollection', features }, 200, headers);
     } catch (error) {
@@ -63,12 +83,12 @@ function parcelBounds(params) {
 
 class ParcelProviderError extends Error {}
 
-async function queryVworld(bounds, key, domain) {
+async function queryVworld(bounds, key, domain, dataset = 'LP_PA_CBND_BUBUN', zone = null) {
   const endpoint = new URL(vworldUrl);
   const params = new URLSearchParams({
     key, domain, service: 'data', version: '2.0', request: 'getfeature',
-    data: 'LP_PA_CBND_BUBUN', format: 'json', size: '1000', crs: 'EPSG:4326',
-    geometry: 'true', attribute: 'false', geomfilter: 'BOX(' + bounds.map(value => value.toFixed(7)).join(',') + ')'
+    data: dataset, format: 'json', size: '1000', crs: 'EPSG:4326',
+    geometry: 'true', attribute: zone === 'urban' ? 'true' : 'false', geomfilter: 'BOX(' + bounds.map(value => value.toFixed(7)).join(',') + ')'
   });
   const requestOptions = {
     signal: AbortSignal.timeout(18000),
@@ -113,7 +133,7 @@ async function queryVworld(bounds, key, domain) {
       if (['Polygon', 'MultiPolygon'].includes(geometry?.type) && Array.isArray(geometry.coordinates)) {
         features.push({
           type: 'Feature',
-          properties: {},
+          properties: zone ? { zone: zone === 'urban' ? urbanZone(feature.properties) : zone } : {},
           geometry: { type: geometry.type, coordinates: geometry.coordinates }
         });
       }
