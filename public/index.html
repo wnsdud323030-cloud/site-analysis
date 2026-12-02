@@ -61,6 +61,11 @@
 .map-view-controls button[aria-pressed="true"]{background:#214e40;color:white}
 .viewpoint-controls{display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;margin:6px 0}
 .viewpoint-controls[hidden]{display:none}
+.sunlight-diagram-controls{display:flex;gap:8px 16px;flex-wrap:wrap;margin:8px 0 12px;padding:7px 12px;border:1px solid #becac0;border-radius:6px}
+.sunlight-diagram-controls[hidden]{display:none}
+.sunlight-diagram-controls legend,.sunlight-diagram-controls label{font-size:14px}
+.sunlight-diagram-controls label{display:inline-flex;align-items:center;gap:5px}
+.sunlight-diagram-controls input{accent-color:#214e40}
 .viewpoint-controls label{display:flex;align-items:center;gap:7px;font-size:14px}
 .viewpoint-controls input{width:clamp(106px,20vw,158px);min-width:0;padding:0;accent-color:#214e40}
 .viewpoint-controls output{min-width:3ch;font-variant-numeric:tabular-nums}
@@ -848,6 +853,100 @@ function solarDirection([lon, lat], day, minute) {
   ];
 }
 
+const sunlightDiagramVisibility = {trajectory: true, hourly: true, azimuth: true};
+
+function sunlightDiagram(origin, date, camera, visibility) {
+  const {trajectory, hourly, azimuth} = visibility;
+  const radius = mapRadius;
+  const vertical = Math.sqrt(1 - camera.depth ** 2);
+  const project = ([east, south, up], distance) => [
+    distance * (east * camera.cosine - south * camera.sine),
+    distance * ((east * camera.sine + south * camera.cosine) * camera.depth - up * vertical)
+  ];
+  const point = coordinates => coordinates.map(value => value.toFixed(2)).join(' ');
+  const label = (text, x, y, color, size, weight) =>
+    '<text x="' + x.toFixed(2) + '" y="' + y.toFixed(2) + '" fill="' + color + '" font-size="' + size +
+    '" font-weight="' + weight + '" text-anchor="middle" dominant-baseline="middle" stroke="#fff" stroke-width="2.5" ' +
+    'stroke-linejoin="round" paint-order="stroke">' + text + '</text>';
+
+  let azimuthMarkup = '';
+  if (azimuth) {
+    const cardinals = ['N', 'E', 'S', 'W'];
+    const ticks = [];
+    const labels = [];
+    for (let angle = 0; angle < 360; angle += 15) {
+      const radians = angle * Math.PI / 180;
+      const direction = [Math.sin(radians), -Math.cos(radians), 0];
+      const cardinal = angle % 90 === 0;
+      const major = angle % 45 === 0;
+      ticks.push('M' + point(project(direction, radius + 2)) +
+        'L' + point(project(direction, radius + (cardinal ? 13 : major ? 10 : 6))));
+      if (!major) continue;
+      const [x, y] = project(direction, radius + (cardinal ? 23 : 19));
+      labels.push(label(cardinal ? cardinals[angle / 90] : angle + '°', x, y, '#455952', cardinal ? 12 : 8.5, cardinal ? 700 : 500));
+    }
+    azimuthMarkup = '<g class="sun-azimuth" aria-label="방위 눈금"><path d="' + ticks.join('') +
+      '" fill="none" stroke="#65756f" stroke-width="1.1"/>' + labels.join('') + '</g>';
+  }
+
+  const curve = [];
+  const hours = [];
+  if (trajectory || hourly) {
+    const day = new Date(date + 'T00:00:00Z');
+    let previous;
+    for (let minute = 0; minute <= 1440; minute += 5) {
+      const direction = solarDirection(origin, day, minute);
+      // Intersect the adjacent samples with the geometric horizon.
+      if (previous && (previous[2] > 0) !== (direction[2] > 0)) {
+        const fraction = previous[2] / (previous[2] - direction[2]);
+        const east = previous[0] + (direction[0] - previous[0]) * fraction;
+        const south = previous[1] + (direction[1] - previous[1]) * fraction;
+        const norm = Math.hypot(east, south);
+        curve.push(project([east / norm, south / norm, 0], radius));
+      }
+      if (direction[2] > 0) {
+        const projected = project(direction, radius);
+        curve.push(projected);
+        if (minute < 1440 && minute % 60 === 0) {
+          hours.push({projected, time:String(minute / 60).padStart(2, '0') + ':00'});
+        }
+      }
+      previous = direction;
+    }
+  }
+
+  let trajectoryMarkup = '';
+  if (trajectory && curve.length > 1) {
+    const path = 'M' + curve.map(point).join('L');
+    trajectoryMarkup = '<g class="sun-trajectory" aria-label="태양 궤적" fill="none" stroke-linecap="round">' +
+      '<path d="' + path + '" stroke="#fff" stroke-opacity=".86" stroke-width="4.5"/>' +
+      '<path d="' + path + '" stroke="#c77821" stroke-width="2.2"/></g>';
+  }
+
+  let hourMarkup = '';
+  if (hourly && hours.length) {
+    const shownLabels = [];
+    const markers = hours.map(({projected:[x, y], time}) => {
+      const showLabel = !shownLabels.some(([px, py]) => Math.abs(px - x) < 30 && Math.abs(py - y) < 13);
+      if (showLabel) shownLabels.push([x, y]);
+      return '<g><title>' + time + ' KST</title><circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) +
+        '" r="3.5" fill="#e9a03d" stroke="#fff" stroke-width="1.25"/>' +
+        (showLabel ? label(time, x, y - 10, '#754510', 9, 650) : '') + '</g>';
+    });
+    hourMarkup = '<g class="sun-hourly" aria-label="시간별 태양 위치 KST">' + markers.join('') + '</g>';
+  }
+
+  const top = Math.min(0,
+    ...(trajectory ? curve.map(([, y]) => y - 3) : []),
+    ...(hourly ? hours.map(({projected:[, y]}) => y - 16) : []),
+    azimuth ? -(radius + 23) * camera.depth - 8 : 0
+  );
+  return {
+    top,
+    markup: azimuthMarkup + trajectoryMarkup + hourMarkup
+  };
+}
+
 function sunlightBuildingGrid(buildings) {
   const size = sunlightGridSize;
   const step = 2 * mapRadius / size;
@@ -1110,17 +1209,19 @@ const explodedLayers = ['levels', 'roads', 'water', 'green', 'parcels', 'base'];
 const explodedBuildingModes = new Set(['base', 'levels', 'facilities']);
 let showExploded = false;
 
-function explodedLayout(modes, depth) {
+function explodedLayout(modes, depth, sunlightTop) {
   const planeRadius = Math.ceil(mapRadius * depth);
   let y = 0;
   const planes = modes.map((mode, index) => {
     if (index > 0) y += Math.max(
       Math.ceil(154 * diagramTypography.legendSize / 100 + 26),
-      planeRadius * 2 + (explodedBuildingModes.has(mode) ? 90 : 18)
+      planeRadius * 2 + (explodedBuildingModes.has(mode) ? 90 : 18),
+      mode === 'sunlight' ? planeRadius - sunlightTop + 24 : 0
     );
     return {mode, y};
   });
-  return {planes, top: -Math.max(210, planeRadius + 110), bottom: (planes.at(-1)?.y ?? 0) + planeRadius + 48};
+  const top = -Math.max(210, planeRadius + 110, modes[0] === 'sunlight' ? 18 - sunlightTop : 0);
+  return {planes, top, bottom: (planes.at(-1)?.y ?? 0) + planeRadius + 48};
 }
 
 function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) {
@@ -1554,6 +1655,12 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <label>회전 <input type="range" data-view-adjust="rotation" min="-180" max="180" step="1" value="0"> <output data-view-value="rotation">0°</output></label>
       <label>기울기 <input type="range" data-view-adjust="tilt" min="15" max="55" step="1" value="35"> <output data-view-value="tilt">35°</output></label>
     </div>
+    <fieldset class="sunlight-diagram-controls" hidden>
+      <legend>일조 표시</legend>
+      <label><input type="checkbox" data-sun-overlay="trajectory"> 태양 궤적</label>
+      <label><input type="checkbox" data-sun-overlay="hourly"> 시간별 태양</label>
+      <label><input type="checkbox" data-sun-overlay="azimuth"> 방위 눈금</label>
+    </fieldset>
     <small class="axonometric-note" hidden>건물 높이는 층당 3m, 층수 정보가 없으면 6m로 추정합니다. 높이는 화면에 맞춰 줄어들 수 있습니다.</small>
     <p class="analysis-caption" role="status" hidden></p>
     <fieldset class="editor-layers">
@@ -1674,6 +1781,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         </g>
       </g>
       <g class="map-axonometric" display="none"></g>
+       <g class="sunlight-diagram" font-family="sans-serif"></g>
        <g class="map-annotations"></g>
       <g fill="#214e40" font-family="sans-serif">
         <g class="map-north" color="#214e40" aria-label="북쪽"></g>
@@ -1702,6 +1810,16 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const axonometricButton = card.querySelector('[data-map-view="axonometric"]');
   const axonometricNote = card.querySelector('.axonometric-note');
   const viewpointControls = card.querySelector('.viewpoint-controls');
+  const solarControls = card.querySelector('.sunlight-diagram-controls');
+  const solarOverlay = svg.querySelector('.sunlight-diagram');
+  for (const toggle of solarControls.querySelectorAll('[data-sun-overlay]')) {
+    const key = toggle.dataset.sunOverlay;
+    toggle.checked = sunlightDiagramVisibility[key];
+    toggle.onchange = () => {
+      sunlightDiagramVisibility[key] = toggle.checked;
+      update();
+    };
+  }
   const viewpointInputs = Array.from(viewpointControls.querySelectorAll('[data-view-adjust]'));
   const viewpointOutputs = Array.from(viewpointControls.querySelectorAll('[data-view-value]'));
   const currentViewpoint = () => mapViewpoints[showExploded ? 'exploded' : 'axonometric'];
@@ -1739,6 +1857,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   explodedButton.onclick = () => {
     showAxonometric = false;
     showExploded = true;
+    addActiveSunlightPlane();
     update();
   };
 
@@ -1746,6 +1865,13 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const contextToggle = card.querySelector('#analysis-context');
   const dateInput = card.querySelector('#analysis-date');
   dateInput.value = sunlightDate;
+  let sunlightCache;
+  const currentSunlight = () => {
+    if (sunlightCache?.date !== sunlightDate) {
+      sunlightCache = {date:sunlightDate, result:sunlightSurface(analysisData, radius, sunlightDate)};
+    }
+    return sunlightCache.result;
+  };
   const contextOption = card.querySelector('.analysis-context-option');
   const description = card.querySelector('.analysis-caption');
   const buildingLayer = svg.querySelector('.editor-buildings');
@@ -1922,7 +2048,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     loadingSurface = Object.hasOwn(surfaceProviders, mode);
     description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
     if (mode === 'sunlight') {
-      const result = sunlightSurface(analysisData, radius, sunlightDate);
+      const result = currentSunlight();
       surface.innerHTML = result.markup;
       setAnalysisLegend(result.legend);
       description.textContent = result.caption;
@@ -1952,7 +2078,16 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     applyAnalysisContext(svg, select.value, simplifyAnalysisContext);
     update();
   };
-  select.onchange = updateTheme;
+  function addActiveSunlightPlane() {
+    if (select.value !== 'sunlight' || explodedLayers.includes('sunlight')) return;
+    explodedLayers.unshift('sunlight');
+    updateStackControls();
+  }
+
+  select.onchange = () => {
+    if (showExploded && !state.drawing) addActiveSunlightPlane();
+    updateTheme();
+  };
   dateInput.onchange = () => {
     if (!dateInput.validity.valid) {
       dateInput.value = sunlightDate;
@@ -2055,11 +2190,13 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     })));
     if (revision !== stackRevision || !showExploded || !card.isConnected) return;
 
-    if (modes.includes('sunlight')) results.set('sunlight', sunlightSurface(analysisData, radius, sunlightDate));
+    const hasSunlight = modes.includes('sunlight');
+    if (hasSunlight) results.set('sunlight', currentSunlight());
     if (modes.includes('nature')) results.set('nature', {markup:analysisData.naturalLandscape(), bands:natureBands});
     if (modes.includes('parcels') && !parcels.layer) results.set('parcels', {unavailable: true});
     const camera = mapCamera(mapViewpoints.exploded);
-    const {planes, top, bottom} = explodedLayout(modes, camera.depth);
+    const solar = hasSunlight ? sunlightDiagram(analysisData.origin, sunlightDate, camera, sunlightDiagramVisibility) : null;
+    const {planes, top, bottom} = explodedLayout(modes, camera.depth, solar?.top ?? 0);
     if (modes.some(mode => explodedBuildingModes.has(mode))) {
       axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
     }
@@ -2081,6 +2218,12 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         plane, plan, thematic.has(plane.mode) ? themeLayer(plane.mode, analysisData, radius) : null,
         results.get(plane.mode), axonometricBuildings, camera
       )).join('') + scale;
+    if (solar?.markup) {
+      const overlay = document.createElementNS(svgNamespace, 'g');
+      overlay.setAttribute('class', 'sunlight-diagram');
+      overlay.innerHTML = solar.markup;
+      explodedSvg.querySelector('[data-exploded-plane="sunlight"]').append(overlay);
+    }
     for (const plane of explodedSvg.querySelectorAll('[data-exploded-plane]')) {
       const items = annotationState.items.filter(item => (item.explodedPlane || modes[0]) === plane.dataset.explodedPlane);
       if (!items.length) continue;
@@ -2102,6 +2245,11 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     const show3D = showAxonometric && !drawing;
     const camera = show3D ? mapCamera(mapViewpoints.axonometric) : null;
     viewpointControls.hidden = !showStack && !show3D;
+    const solarIn3D = show3D && select.value === 'sunlight';
+    solarControls.hidden = !(solarIn3D || (showStack && explodedLayers.includes('sunlight')));
+    solarOverlay.innerHTML = solarIn3D
+      ? sunlightDiagram(analysisData.origin, sunlightDate, camera, sunlightDiagramVisibility).markup
+      : '';
     if (showStack || show3D) {
       const viewpoint = currentViewpoint();
       viewpointInputs.forEach((input, index) => {
