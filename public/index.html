@@ -62,6 +62,13 @@
 .color-option input[type="text"]{width:100%;height:30px;padding:2px 6px;font:13px ui-monospace,monospace}
 .color-option input[aria-invalid="true"]{border-color:#ac3730}
 .color-help{display:block;margin:4px 0}
+.site-overview{margin:0 0 16px;padding:16px 20px;background:#fff;border:1px solid #becac0;border-radius:8px}
+.site-overview-address{margin:4px 0 12px;font-weight:600;overflow-wrap:anywhere}
+.site-overview dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px 18px;margin:0}
+.site-overview dl>div{border-top:1px solid #dce4de;padding-top:8px}
+.site-overview dt{font-size:13px;color:#445e51}
+.site-overview dd{margin:2px 0 0;font-weight:600;font-variant-numeric:tabular-nums}
+.site-overview small{display:block;margin-top:10px}
 .parcel-settings{margin:0 0 16px;padding:10px 14px;background:#fff;border:1px solid #becac0;border-radius:8px}
 .parcel-settings summary{cursor:pointer;font-weight:600}
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
@@ -73,6 +80,19 @@
   <label class="radius-field">반경 <input id="radius" type="number" min="1" step="1" value="300" required> m</label>
   <button>분석하기</button>
 </form><div id="status" role="status"></div>
+<section class="site-overview" id="site-overview" aria-labelledby="site-overview-heading" hidden>
+  <h2 id="site-overview-heading">대지 개요</h2>
+  <p class="site-overview-address" data-overview="address"></p>
+  <dl>
+    <div><dt>분석 반경</dt><dd data-overview="radius"></dd></div>
+    <div><dt>중심 좌표</dt><dd data-overview="coordinates"></dd></div>
+    <div><dt>중심점 필지 면적</dt><dd data-overview="parcel" aria-live="polite"></dd></div>
+    <div><dt>중심점 용도지역 분류</dt><dd data-overview="zoning" aria-live="polite"></dd></div>
+    <div><dt>범위에 걸치는 건물</dt><dd data-overview="buildings"></dd></div>
+    <div><dt>범위에 걸치는 도로·길</dt><dd data-overview="roads"></dd></div>
+  </dl>
+  <small data-overview="note"></small>
+</section>
 <details class="parcel-settings">
   <summary>필지 경계</summary>
   <p class="parcel-settings-links"><a href="https://www.data.go.kr/data/15123899/openapi.do" target="_blank" rel="noopener">국토교통부 연속지적도형정보</a></p>
@@ -92,6 +112,10 @@
 <script>
 const sample='경상남도 창원시 성산구 상남동 70-5', center=[128.675717827247,35.217479358063];
 const original=JSON.parse(document.querySelector('#snapshot').textContent),editorHost=document.querySelector('#editor-host'),statusBox=document.querySelector('#status'),form=document.querySelector('form');
+const siteOverview = document.querySelector('#site-overview');
+const overviewFields = Object.fromEntries([...siteOverview.querySelectorAll('[data-overview]')]
+ .map(element => [element.dataset.overview, element]));
+let overviewRevision = 0;
 const addressInput = document.querySelector('#address');
 const radiusInput = document.querySelector('#radius');
 const sampleRadius = 300;
@@ -601,6 +625,8 @@ async function zoningSurface(origin, radius) {
   return {
     markup: '<g fill-opacity=".84">' + markup + '</g>',
     bands: entries.map(([,band]) => band),
+    centerZones: entries.filter(([zone]) => groups.get(zone).some(polygon => containsMapPoint(polygon, [0, 0])))
+      .map(([, [label]]) => label),
     source: '국토교통부 용도지역 · 브이월드',
     caption: entries.length
       ? '공개된 용도지역 경계를 색으로 표시합니다. 도면 분석용 참고 자료입니다.'
@@ -1924,6 +1950,56 @@ async function downloadMapSvg(svg, name, renderOfficialBuildings) {
  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+
+function parcelAreaAtCenter(features, origin) {
+ const containingAreas = [];
+ for (const feature of features) {
+  const measured = feature.map(polygon => polygon.map(ring => ring.map(point => local(point, origin))));
+  if (!measured.some(polygon => containsMapPoint(polygon, [0, 0]))) continue;
+  const area = measured.reduce((total, rings) => {
+   const ringAreas = rings.map(ring => {
+    let sum = 0;
+    for (let i = 1; i < ring.length; i++) {
+     const [x1, y1] = ring[i - 1], [x2, y2] = ring[i];
+     sum += x1 * y2 - x2 * y1;
+    }
+    return Math.abs(sum) / 2;
+   });
+   const [outer, ...holes] = ringAreas;
+   return total + Math.max(0, outer - holes.reduce((sum, area) => sum + area, 0));
+  }, 0);
+  if (area > 0) containingAreas.push(area);
+ }
+ return containingAreas;
+}
+
+function renderSiteOverview(address, origin, radius, parcelData, buildingCount, roadCount) {
+ const revision = ++overviewRevision;
+ const number = value => value.toLocaleString('ko-KR');
+ overviewFields.address.textContent = address;
+ overviewFields.radius.textContent = number(radius) + ' m';
+ overviewFields.coordinates.textContent = origin[1].toFixed(6) + '° N · ' + origin[0].toFixed(6) + '° E';
+ overviewFields.buildings.textContent = number(buildingCount) + '동';
+ overviewFields.roads.textContent = number(roadCount) + '개 구간';
+ overviewFields.parcel.textContent = parcelToggle.checked && parcelEndpoint ? '확인 중…' : '필지 자료 없음';
+ const note = ['필지 면적은 검색 중심점이 포함된 경계 도형에서 계산한 참고값입니다.', '용도지역은 지도 분류 기준입니다.'];
+ if (parcelData) {
+  const areas = parcelAreaAtCenter(parcelData.features, origin);
+  overviewFields.parcel.textContent = areas.length > 1 ? '겹치는 필지 · 확인 필요'
+   : areas.length === 0 ? '중심점 필지 없음'
+   : '약 ' + areas[0].toLocaleString('ko-KR', {maximumFractionDigits:1}) + '㎡';
+  if (areas.length === 1) note.push(parcelData.credit + '.');
+ }
+ overviewFields.note.textContent = note.join(' ');
+ overviewFields.zoning.textContent = parcelEndpoint ? '확인 중…' : '조회 불가';
+ siteOverview.hidden = false;
+ if (parcelEndpoint) analysisSurface('zoning', origin, radius).then(({centerZones}) => {
+  if (revision === overviewRevision) overviewFields.zoning.textContent = centerZones.join(' · ') || '중심점 자료 없음';
+ }).catch(() => {
+  if (revision === overviewRevision) overviewFields.zoning.textContent = '조회 불가';
+ });
+}
+
 function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,publicPlaces,trees = [],source}, radius){
  displayedRadius = radius;
  editorHost.replaceChildren();
@@ -1952,7 +2028,7 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  const places = publicPlaces.map(({group, band, point}) => ({group, band, p: projectPoint(point)}))
   .filter(({p}) => Math.hypot(...p) <= mapRadius);
  const buildingSource = useOfficialBuildings ? '건물 · 행정안전부' : '건물 · OpenStreetMap';
- statusBox.textContent=address+' · 반경 '+radius.toLocaleString('ko-KR')+' m · '+origin[1].toFixed(6)+'° N, '+origin[0].toFixed(6)+'° E · '+source+' · '+buildingSource;
+ statusBox.textContent=source+' · '+buildingSource;
  const greenPolygons = projectPolygons(greens ?? []);
  const waterPolygons = projectPolygons(waterAreas);
  const treePoints = trees.map(projectPoint).filter(([x, y]) => Math.hypot(x, y) <= mapRadius);
@@ -1966,6 +2042,7 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  const waterMarkup = polygonLayer(waterPolygons, 'water-layer', waterFill, waterStroke, '0.7', 'layer/water', 'fill stroke');
  // Established surface outlines cover their own centerlines.
  const parcelData = parcelsForView(origin, radius);
+ renderSiteOverview(address, origin, radius, parcelData, buildingFeatures.length, roads.length);
  const parcelRings = parcelData ? projectPolygons(parcelData.boundaries) : [];
  const parcelPaths = parcelRings.map(rings => rings.map(ring => pathData(ring) + ' Z').join(' ')).join(' ');
  const parcels = {
@@ -2283,11 +2360,11 @@ async function getMapFeatures(origin, radius) {
  return {...osm, officialBuildings};
 }
 
-function parseParcelBoundaries(geojson) {
+function parseParcelFeatures(geojson) {
  const features = geojson?.type === 'FeatureCollection' ? geojson.features
   : [geojson?.type === 'Feature' ? geojson : {geometry: geojson}];
  if (!Array.isArray(features)) return [];
- return features.flatMap(feature => {
+ return features.map(feature => {
   const geometry = feature?.geometry;
   const polygons = geometry?.type === 'Polygon' ? [geometry.coordinates]
    : geometry?.type === 'MultiPolygon' ? geometry.coordinates : [];
@@ -2297,7 +2374,11 @@ function parseParcelBoundaries(geojson) {
     ring.every(point => Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]) &&
      Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 90) &&
     ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1]));
- });
+ }).filter(feature => feature.length);
+}
+
+function parseParcelBoundaries(geojson) {
+ return parseParcelFeatures(geojson).flat();
 }
 
 function coversParcels(data, [lon, lat], radius) {
@@ -2320,8 +2401,8 @@ async function fetchParcelBoundaries(origin, radius) {
  if (collection?.type !== 'FeatureCollection' || !Array.isArray(collection.features)) {
   throw Error('필지 경계 응답을 읽지 못했습니다.');
  }
- const boundaries = parseParcelBoundaries(collection);
- return {boundaries, origin, radius, credit:'필지: 국토교통부 연속지적도 · 브이월드 (참고용)'};
+ const features = parseParcelFeatures(collection);
+ return {features, boundaries:features.flat(), origin, radius, credit:'필지: 국토교통부 연속지적도 · 브이월드 (참고용)'};
 }
 
 function updateParcelStatus(data) {
@@ -2343,6 +2424,7 @@ async function refreshParcelBoundaries() {
  const {origin} = loadedMap;
  const radius = displayedRadius;
  parcelStatus.textContent = '현재 주소 주변의 필지 경계를 불러오고 있습니다…';
+ overviewFields.parcel.textContent = '확인 중…';
  try {
   const data = await fetchParcelBoundaries(origin, radius);
   if (request === parcelRequest && coversParcels(data, loadedMap.origin, displayedRadius)) {
@@ -2351,7 +2433,8 @@ async function refreshParcelBoundaries() {
    updateParcelStatus(data);
   }
  } catch (error) {
-  if (request === parcelRequest && origin === loadedMap.origin) {
+  if (request === parcelRequest && origin === loadedMap.origin && radius === displayedRadius) {
+   overviewFields.parcel.textContent = '조회 불가';
    parcelStatus.textContent = error instanceof TypeError || error.name === 'TimeoutError'
     ? '필지 경계 서비스에 연결하지 못했습니다. 잠시 후 다시 분석해 주세요.' : error.message;
   }
@@ -2363,10 +2446,10 @@ parcelFileInput.onchange = async () => {
  if (!file) return;
  const request = ++parcelRequest;
  try {
-  const boundaries = parseParcelBoundaries(JSON.parse(await file.text()));
+  const features = parseParcelFeatures(JSON.parse(await file.text()));
   if (request !== parcelRequest) return;
-  if (!boundaries.length) throw Error('좌표계가 WGS84인 필지 GeoJSON 파일을 선택하세요.');
-  parcelData = {boundaries, credit:'필지: 불러온 GeoJSON 파일 (참고용)'};
+  if (!features.length) throw Error('좌표계가 WGS84인 필지 GeoJSON 파일을 선택하세요.');
+  parcelData = {features, boundaries:features.flat(), credit:'필지: 불러온 GeoJSON 파일 (참고용)'};
   parcelToggle.checked = true;
   render(loadedMap, displayedRadius);
   updateParcelStatus(parcelData);
