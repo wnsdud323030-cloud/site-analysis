@@ -15,6 +15,9 @@
 .analysis-control .analysis-context-option{display:inline-flex;align-items:center;gap:5px;font-weight:500;cursor:pointer}
 .analysis-control .analysis-context-option[hidden]{display:none}
 .analysis-context-option input{accent-color:#214e40}
+.analysis-date{display:inline-flex;align-items:center;gap:6px}
+.analysis-date[hidden]{display:none}
+.analysis-date input{padding:6px 8px;background:#fff;color:#172b26}
 .analysis-caption{margin:4px 0 10px;font-size:14px;color:#445e51}
 .editor-layers{display:flex;flex-wrap:wrap;gap:8px 14px;margin:10px 0 12px;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
 .editor-layers legend{padding:0 4px;font-size:14px;font-weight:600}
@@ -122,7 +125,8 @@ const analysisLabels = {
   facilities: '생활시설',
   density: '건물 밀집도',
   zoning: '용도지역',
-  contours: '등고선'
+  contours: '등고선',
+  sunlight: '일조'
 };
 let selectedAnalysis = 'base';
 let simplifyAnalysisContext = true;
@@ -135,7 +139,8 @@ const analysisContext = {
   facilities: { roads:.29, green:.23, water:.32, parcels:.13 },
   density:    { buildings:.16, roads:.29, green:.16, water:.24, parcels:.10 },
   zoning:     { buildings:.13, roads:.32, green:.18, water:.35, parcels:.10 },
-  contours:   { buildings:.12, roads:.24, green:.26, water:.36, parcels:.10 }
+  contours:   { buildings:.12, roads:.24, green:.26, water:.36, parcels:.10 },
+  sunlight:   { buildings:.50, roads:.28, green:.18, water:.32, parcels:.15 }
 };
 
 function applyAnalysisContext(svg, mode, simplified) {
@@ -558,6 +563,142 @@ async function contourSurface(origin, radius) {
   };
 }
 
+
+const sunlightBands = [
+  ['0–2시간 미만', '#5a5786'], ['2–4시간 미만', '#8d88ac'],
+  ['4–6시간 미만', '#c4b9c5'], ['6–8시간 미만', '#f0dbb5'],
+  ['8시간 이상', '#f6cb65']
+];
+const sunlightTimeZone = 9;
+const sunlightStepMinutes = 30;
+const sunlightFloorHeight = 3;
+const sunlightDefaultFloors = 2;
+const sunlightGridSize = 96;
+let sunlightDate = new Date(Date.now() + sunlightTimeZone * 3600000).toISOString().slice(0, 10);
+
+// NOAA fractional-year equations, resolved into east, south and up components.
+function solarDirection([lon, lat], day, minute) {
+  const year = day.getUTCFullYear();
+  const firstDay = Date.UTC(year, 0, 1);
+  const yearLength = (Date.UTC(year + 1, 0, 1) - firstDay) / 86400000;
+  const dayIndex = (day.getTime() - firstDay) / 86400000;
+  const gamma = 2 * Math.PI / yearLength * (dayIndex + (minute / 60 - 12) / 24);
+  const equation = 229.18 * (.000075 + .001868 * Math.cos(gamma) - .032077 * Math.sin(gamma) -
+    .014615 * Math.cos(2 * gamma) - .040849 * Math.sin(2 * gamma));
+  const declination = .006918 - .399912 * Math.cos(gamma) + .070257 * Math.sin(gamma) -
+    .006758 * Math.cos(2 * gamma) + .000907 * Math.sin(2 * gamma) -
+    .002697 * Math.cos(3 * gamma) + .00148 * Math.sin(3 * gamma);
+  const radians = Math.PI / 180;
+  const hour = ((minute + equation + 4 * lon - 60 * sunlightTimeZone) / 4 - 180) * radians;
+  const latitude = lat * radians;
+  return [
+    -Math.cos(declination) * Math.sin(hour),
+    Math.sin(latitude) * Math.cos(declination) * Math.cos(hour) - Math.cos(latitude) * Math.sin(declination),
+    Math.sin(latitude) * Math.sin(declination) + Math.cos(latitude) * Math.cos(declination) * Math.cos(hour)
+  ];
+}
+
+function sunlightBuildingGrid(buildings) {
+  const size = sunlightGridSize;
+  const step = 2 * mapRadius / size;
+  const heights = new Float32Array(size * size);
+  const gridIndex = coordinate => Math.floor((coordinate + mapRadius) / step);
+  const coordinateAt = index => (index + .5) * step - mapRadius;
+  for (const {rings, levels} of buildings) {
+    let left = size, right = -1, top = size, bottom = -1;
+    for (const ring of rings) {
+      for (const [x, y] of ring) {
+        const col = gridIndex(x), row = gridIndex(y);
+        left = Math.min(left, col);
+        right = Math.max(right, col);
+        top = Math.min(top, row);
+        bottom = Math.max(bottom, row);
+      }
+    }
+    const height = (levels ?? sunlightDefaultFloors) * sunlightFloorHeight;
+    for (let row = Math.max(0, top); row <= Math.min(size - 1, bottom); row++) {
+      for (let col = Math.max(0, left); col <= Math.min(size - 1, right); col++) {
+        if (containsMapPoint(rings, [coordinateAt(col), coordinateAt(row)])) {
+          const index = row * size + col;
+          heights[index] = Math.max(heights[index], height);
+        }
+      }
+    }
+  }
+  return heights;
+}
+
+function sunlightRay([east, south, up], cellMetres, maxHeight) {
+  const steps = [];
+  const across = Math.abs(east) > 1e-9 ? 1 / Math.abs(east) : Infinity;
+  const down = Math.abs(south) > 1e-9 ? 1 / Math.abs(south) : Infinity;
+  let nextX = across / 2, nextY = down / 2;
+  let col = 0, row = 0;
+  while (Math.abs(col) < sunlightGridSize && Math.abs(row) < sunlightGridSize) {
+    const entry = Math.min(nextX, nextY);
+    const height = entry * cellMetres * up;
+    if (height >= maxHeight) break;
+    if (nextX === entry) { col += Math.sign(east); nextX += across; }
+    if (nextY === entry) { row += Math.sign(south); nextY += down; }
+    steps.push({col, row, height});
+  }
+  return steps;
+}
+
+function sunlightSurface({origin, solarBuildings}, radius, date) {
+  const size = sunlightGridSize;
+  const step = 2 * mapRadius / size;
+  const cellMetres = 2 * radius / size;
+  const day = new Date(date + 'T00:00:00Z');
+  const heights = sunlightBuildingGrid(solarBuildings);
+  const maxHeight = heights.reduce((highest, height) => Math.max(highest, height), 0);
+  const hours = new Float32Array(size * size);
+  for (let minute = sunlightStepMinutes / 2; minute < 1440; minute += sunlightStepMinutes) {
+    const direction = solarDirection(origin, day, minute);
+    if (direction[2] <= 0) continue;
+    const ray = sunlightRay(direction, cellMetres, maxHeight);
+    for (let row = 0; row < size; row++) {
+      for (let col = 0; col < size; col++) {
+        if (Math.hypot(col + .5 - size / 2, row + .5 - size / 2) > size / 2 + 1) continue;
+        const index = row * size + col;
+        if (heights[index]) continue;
+        let shaded = false;
+        for (const offset of ray) {
+          const x = col + offset.col, y = row + offset.row;
+          if (x < 0 || y < 0 || x >= size || y >= size) break;
+          if (heights[y * size + x] > offset.height) { shaded = true; break; }
+        }
+        if (!shaded) hours[index] += sunlightStepMinutes / 60;
+      }
+    }
+  }
+
+  const paths = Array.from({length: sunlightBands.length + 1}, () => []);
+  const bandAt = index => heights[index] ? sunlightBands.length :
+    Math.min(sunlightBands.length - 1, Math.floor(hours[index] / 2));
+  for (let row = 0; row < size; row++) {
+    let start = 0;
+    while (start < size) {
+      const band = bandAt(row * size + start);
+      let end = start + 1;
+      while (end < size && bandAt(row * size + end) === band) end++;
+      const x = start * step - mapRadius, y = row * step - mapRadius, width = (end - start) * step;
+      paths[band].push('M' + x + ' ' + y + 'h' + width + 'v' + step + 'h-' + width + 'Z');
+      start = end;
+    }
+  }
+  const markup = paths.map((parts, index) => parts.length ?
+    '<path fill="' + (sunlightBands[index]?.[1] ?? '#d9d8d1') + '" d="' + parts.join('') + '"/>' : '').join('');
+  const known = solarBuildings.filter(feature => feature.levels != null).length;
+  return {
+    markup: '<g class="sunlight-bands" shape-rendering="crispEdges">' + markup + '</g>',
+    legend: analysisLegend('직사광을 받는 시간', sunlightBands, date + ' · KST · 30분 간격'),
+    caption: '맑은 날, 평지 기준의 예상 직사광 시간입니다. 건물은 층당 3m, 층수 미등록 건물은 6m로 가정합니다. ' +
+      '층수 확인 ' + known.toLocaleString('ko-KR') + ' / ' + solarBuildings.length.toLocaleString('ko-KR') +
+      '동 · 격자 약 ' + Number(cellMetres.toFixed(1)) + 'm. 불러온 범위의 건물 그림자만 반영합니다.'
+  };
+}
+
 function setEditorLayerVisibility(svg, layer, visible) {
   for (const element of svg.querySelectorAll('[data-map-layer="' + layer + '"]')) {
     if (visible) element.removeAttribute('display');
@@ -581,6 +722,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <label for="analysis-mode">분석 주제</label>
       <select id="analysis-mode">${Object.entries(analysisLabels).map(([value, label]) =>
         '<option value="' + value + '">' + label + '</option>').join('')}</select>
+      <label class="analysis-date" hidden>분석 날짜 <input id="analysis-date" type="date" min="1900-01-01" max="2100-12-31" required></label>
       <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
     </div>
     <p class="analysis-caption" role="status" hidden></p>
@@ -646,6 +788,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
   const select = card.querySelector('#analysis-mode');
   const contextToggle = card.querySelector('#analysis-context');
+  const dateInput = card.querySelector('#analysis-date');
+  dateInput.value = sunlightDate;
   const contextOption = card.querySelector('.analysis-context-option');
   const description = card.querySelector('.analysis-caption');
   const buildingLayer = svg.querySelector('.editor-buildings');
@@ -671,9 +815,16 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     } else legend.removeAttribute('data-map-layer');
     const mode = selectedAnalysis;
     contextOption.hidden = mode === 'base';
+    dateInput.parentElement.hidden = mode !== 'sunlight';
     applyAnalysisContext(svg, mode, simplifyAnalysisContext);
     loadingSurface = mode === 'zoning' || mode === 'contours';
     description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
+    if (mode === 'sunlight') {
+      const result = sunlightSurface(analysisData, radius, sunlightDate);
+      surface.innerHTML = result.markup;
+      legend.innerHTML = result.legend;
+      description.textContent = result.caption;
+    }
     description.hidden = !description.textContent;
     update();
     if (!loadingSurface) return;
@@ -699,6 +850,14 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     applyAnalysisContext(svg, select.value, simplifyAnalysisContext);
   };
   select.onchange = updateTheme;
+  dateInput.onchange = () => {
+    if (!dateInput.validity.valid) {
+      dateInput.value = sunlightDate;
+      return;
+    }
+    sunlightDate = dateInput.value;
+    updateTheme();
+  };
   updateTheme();
 
   for (const toggle of card.querySelectorAll('[data-layer-toggle]')) {
@@ -793,7 +952,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     copy.setAttribute('height', '718');
     try {
       const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
-      await downloadMapSvg(copy, address + '_' + radius + 'm_' + label, useOfficialBuildings);
+      const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
+      await downloadMapSvg(copy, address + '_' + radius + 'm_' + label + dateSuffix, useOfficialBuildings);
     } catch {
       status.textContent = 'SVG 저장에 실패했습니다. 다시 시도하세요.';
     }
@@ -856,15 +1016,18 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  }));
  const roads = projected.filter(({r, p}) => r && p.length > 1 && crosses(p, false));
  const singleBuildings = projected.filter(({b, p}) => b && b !== 'no' && p.length > 3 &&
-  p[0][0] === p.at(-1)[0] && p[0][1] === p.at(-1)[1] && crosses(p, true)).map(({p, levels, facility}) => ({rings: [p], levels, facility}));
+  p[0][0] === p.at(-1)[0] && p[0][1] === p.at(-1)[1]).map(({p, levels, facility}) => ({rings: [p], levels, facility}));
  const projectPolygons = polygons => polygons.map(rings => rings.map(ring => ring.map(projectPoint)))
   .filter(rings => rings.some(ring => crosses(ring, true)));
  const projectBuildings = features => features.map(({rings, levels, facility}) => ({
   rings: rings.map(ring => ring.map(projectPoint)), levels, facility
- })).filter(({rings}) => rings.some(ring => crosses(ring, true)));
- const officialInRadius = projectBuildings(officialBuildings ?? []);
+ }));
+ const buildingsInCircle = buildings => buildings.filter(({rings}) => rings.some(ring => crosses(ring, true)));
+ const projectedOfficial = projectBuildings(officialBuildings ?? []);
+ const officialInRadius = buildingsInCircle(projectedOfficial);
  const useOfficialBuildings = officialInRadius.length > 0;
- const buildingFeatures = useOfficialBuildings ? officialInRadius : singleBuildings.concat(projectBuildings(buildingRelations));
+ const solarBuildings = useOfficialBuildings ? projectedOfficial : singleBuildings.concat(projectBuildings(buildingRelations));
+ const buildingFeatures = useOfficialBuildings ? officialInRadius : buildingsInCircle(solarBuildings);
  const places = publicPlaces.map(({group, band, point}) => ({group, band, p: projectPoint(point)}))
   .filter(({p}) => Math.hypot(...p) <= mapRadius);
  const buildingSource = useOfficialBuildings ? '건물 · 행정안전부' : '건물 · OpenStreetMap';
@@ -886,7 +1049,7 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  };
  const editableLandscape = '<g data-map-layer="green" data-analysis-context="green">' + greenMarkup + '</g>' +
   '<g data-map-layer="water" data-analysis-context="water">' + streamMarkup + waterMarkup + '</g>';
- renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
+ renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
 }
 async function response(url, timeout=30000){const r=await fetch(url,{signal:AbortSignal.timeout(timeout)});if(!r.ok){const error=new Error('지도 서비스 응답 오류 ('+r.status+'). 잠시 후 다시 시도하세요.');error.status=r.status;throw error}return r}
 const greenTags = {
