@@ -304,7 +304,19 @@ function createDensity(features, radius) {
 
 
 
-const legendLeft = -305;
+const mapFrameTop = -332;
+const mapFrameBottom = 344;
+const mapFrameInset = 16;
+const minMapHalfWidth = 330;
+const legendContentInset = 10;
+
+function legendClearance(box, offsetY) {
+  const top = box.y + offsetY, bottom = top + box.height;
+  const nearestY = top > 0 ? top : bottom < 0 ? -bottom : 0;
+  const clearRadius = mapRadius + 6;
+  if (nearestY >= clearRadius) return 0;
+  return Math.sqrt(clearRadius ** 2 - nearestY ** 2) + box.x + box.width - legendContentInset;
+}
 
 function analysisLegend(mode, title, bands, source = '') {
   if (!bands.length) return '';
@@ -821,10 +833,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <button type="button" data-reset-colors>기본 색상으로</button>
     </details>
     <p class="editor-status" role="status"></p>
-    <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="-330 -332 660 676" aria-label="대지분석 지도">
+    <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="${-minMapHalfWidth} ${mapFrameTop} ${minMapHalfWidth * 2} ${mapFrameBottom - mapFrameTop}" aria-label="대지분석 지도">
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
       <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
-      <rect class="map-paper" x="-330" y="-332" width="660" height="676" fill="#fff"/>
+      <rect class="map-paper" x="${-minMapHalfWidth}" y="${mapFrameTop}" width="${minMapHalfWidth * 2}" height="${mapFrameBottom - mapFrameTop}" fill="#fff"/>
       <circle r="300" fill="#f4f5f1" stroke="#aab7ad"/>
       <g clip-path="url(#editor-extent)">
         ${landscape}
@@ -841,9 +853,9 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         </g>
       </g>
       <g fill="#214e40" font-family="sans-serif">
-        <text x="${mapRadius}" y="-296" font-size="16" text-anchor="end">↑ N</text>
-        <g class="analysis-legend" transform="translate(${legendLeft} -312)"></g>
-        ${scaleBar(radius, 305, mapRadius, '#214e40')}
+        <text class="map-north" y="${mapFrameTop + mapFrameInset + 13}" font-size="16" text-anchor="end">↑ N</text>
+        <g class="analysis-legend"></g>
+        <g class="map-scale-position">${scaleBar(radius, 0, 0, '#214e40')}</g>
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
       </g>
     </svg>
@@ -873,6 +885,9 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
   const layerLegend = svg.querySelector('.map-layer-legend');
+  const paper = svg.querySelector('.map-paper');
+  const north = svg.querySelector('.map-north');
+  const scalePosition = svg.querySelector('.map-scale-position');
   const colorSettings = card.querySelector('.color-settings');
   const themeColors = colorSettings.querySelector('[data-theme-colors]');
   const themeColorOptions = themeColors.querySelector('.color-options');
@@ -990,10 +1005,29 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
   function update() {
     const visibleLayerRows = Array.from(layerLegend.querySelectorAll('[data-map-layer]:not([display="none"])'));
-    const layerLegendHeight = 28 + visibleLayerRows.length * 17;
     layerLegend.style.display = visibleLayerRows.length ? '' : 'none';
-    layerLegend.setAttribute('transform', 'translate(' + legendLeft + ' ' + (307 - layerLegendHeight) + ')');
     visibleLayerRows.forEach((row, index) => row.setAttribute('transform', 'translate(0 ' + (33 + index * 17) + ')'));
+    if (svg.isConnected) {
+      const upperBox = legend.childElementCount && legend.getAttribute('display') !== 'none' ? legend.getBBox() : null;
+      const lowerBox = visibleLayerRows.length ? layerLegend.getBBox() : null;
+      const upperY = mapFrameTop + mapFrameInset - (upperBox?.y ?? 0);
+      const lowerY = mapFrameBottom - mapFrameInset - (lowerBox ? lowerBox.y + lowerBox.height : 0);
+      const halfWidth = Math.ceil(Math.max(
+        minMapHalfWidth,
+        upperBox ? mapFrameInset + legendClearance(upperBox, upperY) : 0,
+        lowerBox ? mapFrameInset + legendClearance(lowerBox, lowerY) : 0
+      ));
+      const width = halfWidth * 2;
+      const left = -halfWidth + mapFrameInset - legendContentInset;
+      const right = halfWidth - mapFrameInset;
+      legend.setAttribute('transform', 'translate(' + left + ' ' + upperY + ')');
+      layerLegend.setAttribute('transform', 'translate(' + left + ' ' + lowerY + ')');
+      north.setAttribute('x', right);
+      scalePosition.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameBottom - mapFrameInset - 4) + ')');
+      svg.setAttribute('viewBox', -halfWidth + ' ' + mapFrameTop + ' ' + width + ' ' + (mapFrameBottom - mapFrameTop));
+      paper.setAttribute('x', -halfWidth);
+      paper.setAttribute('width', width);
+    }
     const { drawing, closed } = state;
     const displayedPoints = points.map(([x, y]) => [x * unitsPerMetre, y * unitsPerMetre]);
     const beyondRadius = points.some(([x, y]) => Math.hypot(x, y) > radius + 1e-8);
@@ -1070,8 +1104,9 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (parcels.credit && parcelToggle.checked) credits.push(parcels.credit);
 
     const height = 690 + (credits.length - 1) * 14;
-    copy.setAttribute('viewBox', '-330 -332 660 ' + height);
-    copy.setAttribute('width', '660');
+    const {x: frameLeft, width} = svg.viewBox.baseVal;
+    copy.setAttribute('viewBox', frameLeft + ' ' + mapFrameTop + ' ' + width + ' ' + height);
+    copy.setAttribute('width', width);
     copy.setAttribute('height', height);
     copy.querySelector('.map-paper').setAttribute('height', height);
     const creditGroup = document.createElementNS(svgNamespace, 'g');
@@ -1080,7 +1115,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     creditGroup.setAttribute('fill', '#214e40');
     credits.forEach((credit, index) => {
       const line = document.createElementNS(svgNamespace, 'text');
-      line.setAttribute('x', '-305');
+      line.setAttribute('x', frameLeft + mapFrameInset);
       line.setAttribute('y', 351 + index * 14);
       line.textContent = credit;
       creditGroup.append(line);
