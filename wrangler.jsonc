@@ -1,0 +1,10 @@
+{
+  "name": "site-atlas-parcels",
+  "main": "parcel-worker.mjs",
+  "compatibility_date": "2026-12-02",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  }
+}
