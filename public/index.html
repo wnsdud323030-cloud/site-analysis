@@ -38,6 +38,11 @@
 .editor-exploded{max-width:610px}
 .map-view-controls{display:inline-flex;gap:4px}
 .map-view-controls button[aria-pressed="true"]{background:#214e40;color:white}
+.viewpoint-controls{display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.viewpoint-controls[hidden]{display:none}
+.viewpoint-controls label{display:flex;align-items:center;gap:7px;font-size:14px}
+.viewpoint-controls input{width:clamp(106px,20vw,158px);min-width:0;padding:0;accent-color:#214e40}
+.viewpoint-controls output{min-width:3ch;font-variant-numeric:tabular-nums}
 .axonometric-note{display:block;margin:4px 0 8px}
 .axonometric-note[hidden]{display:none}
 .editor details{margin-top:12px;font-size:14px}
@@ -227,7 +232,8 @@ const analysisLabels = {
   density: '건물 밀집도',
   zoning: '용도지역',
   contours: '등고선',
-  sunlight: '일조'
+  sunlight: '일조',
+  nature: '자연환경'
 };
 let selectedAnalysis = 'base';
 let showAxonometric = false;
@@ -243,7 +249,8 @@ const analysisContext = {
   density:    { buildings:.16, roads:.29, green:.16, water:.24, parcels:.10 },
   zoning:     { buildings:.13, roads:.32, green:.18, water:.35, parcels:.10 },
   contours:   { buildings:.12, roads:.24, green:.26, water:.36, parcels:.10 },
-  sunlight:   { buildings:.50, roads:.28, green:.18, water:.32, parcels:.15 }
+  sunlight:   { buildings:.50, roads:.28, green:.18, water:.32, parcels:.15 },
+  nature:     { buildings:.19, roads:.23, parcels:.12 }
 };
 
 function applyAnalysisContext(svg, mode, simplified) {
@@ -274,6 +281,7 @@ const zoningBands = {
   managed: ['관리', '#ebc5a2'], agricultural: ['농림', '#ccd591'],
   conservation: ['보전', '#93c0ae'], urban: ['도시지역', '#c6c8d7']
 };
+const natureBands = [['녹지·숲', '#b2d49a'], ['수공간', '#8cc7e0'], ['개별 수목', '#367b4f']];
 const surfaceCache = new Map();
 const densityBands = [['1–5동', '#f5dfc3'], ['6–15동', '#e9b789'], ['16–30동', '#c97853'], ['31동 이상', '#8d484e']];
 
@@ -409,7 +417,11 @@ function themeLayer(mode, data, radius) {
     buildings: polygonLayer(buildings.map(item => item.rings), 'building-footprints', baseColor, baseColor, '.45', 'layer/buildings', 'fill stroke'),
     underlay: '', points: '', bands: [], layerName: '', description: ''
   };
-  if (mode === 'levels') {
+  if (mode === 'nature') {
+    layer.bands = natureBands;
+    layer.description = '녹지·숲과 수공간, OpenStreetMap에 등록된 개별 수목 ' +
+      data.treeCount.toLocaleString('ko-KR') + '그루를 표시합니다.';
+  } else if (mode === 'levels') {
     const known = buildings.filter(item => item.levels !== null).length;
     layer.bands = levelBands;
     layer.layerName = 'buildings';
@@ -837,7 +849,26 @@ function setEditorLayerVisibility(svg, layer, visible) {
 }
 
 
-const axonometricDepth = .58;
+const mapViewpoints = {
+  axonometric: {rotation:0, tilt:35},
+  exploded: {rotation:0, tilt:21}
+};
+
+function mapCamera({rotation, tilt}) {
+  const angle = rotation * Math.PI / 180;
+  const depth = Math.sin(tilt * Math.PI / 180);
+  return {
+    rotation, depth, sine:Math.sin(angle), cosine:Math.cos(angle),
+    transform:'scale(1 ' + depth + ') rotate(' + rotation + ')'
+  };
+}
+
+function northArrowMarkup(camera) {
+  const angle = camera ? Math.atan2(camera.sine, camera.cosine * camera.depth) * 180 / Math.PI : 0;
+  return '<g transform="translate(-24 -6) rotate(' + angle + ')">' +
+    '<path d="M0 7V-7M-4 -3L0 -7L4 -3" stroke="currentColor" stroke-width="1.2" fill="none"/>' +
+    '</g><text x="0" y="0" text-anchor="end" font-size="16">N</text>';
+}
 const axonometricClipSides = 64;
 const axonometricClipLimit = mapRadius * Math.cos(Math.PI / axonometricClipSides);
 
@@ -875,10 +906,10 @@ function prepareAxonometricBuildings(buildings, unitsPerMetre) {
     const clippedRings = rings.map(clipAxonometricRing).filter(ring => ring.length >= 3);
     return {
       key: footprintPath(rings), rings: clippedRings,
-      depth: clippedRings.length ? representativePoint(clippedRings[0])[1] : 0,
+      center: clippedRings.length ? representativePoint(clippedRings[0]) : [0, 0],
       height: (levels ?? sunlightDefaultFloors) * sunlightFloorHeight * heightScale
     };
-  }).filter(building => building.rings.length).sort((a, b) => a.depth - b.depth);
+  }).filter(building => building.rings.length);
 }
 
 function darkerMapColor(color, light) {
@@ -886,9 +917,13 @@ function darkerMapColor(color, light) {
     Math.round(parseInt(channel, 16) * light).toString(16).padStart(2, '0')).join('');
 }
 
-function axonometricBuildingMarkup(buildings, colors, depth = axonometricDepth, heightFactor = 1) {
-  const projected = ([x, y]) => [x, y * depth];
-  return buildings.map(({key, rings, height: baseHeight}) => {
+function axonometricBuildingMarkup(buildings, colors, camera, heightFactor = 1) {
+  const {sine, cosine, depth} = camera;
+  const screenDepth = ([x, y]) => (x * sine + y * cosine) * depth;
+  const projected = ([x, y]) => [x * cosine - y * sine, screenDepth([x, y])];
+  const ordered = buildings.map(building => ({building, depth:screenDepth(building.center)}))
+    .sort((a, b) => a.depth - b.depth);
+  return ordered.map(({building: {key, rings, height: baseHeight}}) => {
     const height = baseHeight * heightFactor;
     const color = colors.get(key) ?? layerColorDefaults.buildings;
     const walls = [];
@@ -913,11 +948,11 @@ function axonometricBuildingMarkup(buildings, colors, depth = axonometricDepth, 
   }).join('');
 }
 
-function updateAxonometricMap(target, plan, buildingLayer, buildings) {
+function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
   const ground = plan.cloneNode(true);
   ground.removeAttribute('display');
   ground.removeAttribute('class');
-  ground.setAttribute('transform', 'scale(1 ' + axonometricDepth + ')');
+  ground.setAttribute('transform', camera.transform);
   ground.querySelector('.editor-buildings').remove();
   for (const node of ground.querySelectorAll('[data-color-fill], [data-color-stroke]')) {
     node.removeAttribute('data-color-fill');
@@ -926,7 +961,7 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings) {
 
   const base = document.createElementNS(svgNamespace, 'ellipse');
   base.setAttribute('rx', mapRadius);
-  base.setAttribute('ry', mapRadius * axonometricDepth);
+  base.setAttribute('ry', mapRadius * camera.depth);
   base.setAttribute('cy', '10');
   base.setAttribute('fill', '#bcc4c6');
 
@@ -940,12 +975,13 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings) {
   solids.setAttribute('class', 'editor-buildings');
   const opacity = Number(buildingLayer.getAttribute('opacity') ?? 1);
   solids.setAttribute('opacity', Math.max(.55, opacity));
-  solids.innerHTML = axonometricBuildingMarkup(buildings, colors);
+  const heightFactor = Math.min(1, (300 - mapRadius * camera.depth) / 135);
+  solids.innerHTML = axonometricBuildingMarkup(buildings, colors, camera, heightFactor);
   target.append(solids);
 
   // Keep site markers visible above the rendered buildings.
   const overlay = document.createElementNS(svgNamespace, 'g');
-  overlay.setAttribute('transform', 'scale(1 ' + axonometricDepth + ')');
+  overlay.setAttribute('transform', camera.transform);
   for (const node of ground.querySelectorAll('[data-map-layer="center"], [data-map-layer="boundary"], .analysis-points')) {
     overlay.append(node);
   }
@@ -961,26 +997,27 @@ const explodedLayerLabels = {
   parcels: '대지 경계'
 };
 const explodedLayers = ['levels', 'roads', 'water', 'green', 'parcels', 'base'];
-const explodedDepth = .36;
 const explodedBuildingModes = new Set(['base', 'levels', 'facilities']);
 let showExploded = false;
 
-function explodedLayout(modes) {
+function explodedLayout(modes, depth) {
+  const planeRadius = Math.ceil(mapRadius * depth);
   let y = 0;
   const planes = modes.map((mode, index) => {
-    if (index > 0) y += explodedBuildingModes.has(mode) ? 306 : 228;
+    if (index > 0) y += planeRadius * 2 + (explodedBuildingModes.has(mode) ? 90 : 18);
     return {mode, y};
   });
-  return {planes, bottom: (planes.at(-1)?.y ?? 0) + 150};
+  return {planes, top: -Math.max(210, planeRadius + 110), bottom: (planes.at(-1)?.y ?? 0) + planeRadius + 48};
 }
 
-function explodedLayerMarkup({mode, y}, plan, theme, result, buildings) {
+function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) {
   const pt = key => {
     const node = plan.querySelector('[data-map-layer="' + key + '"]');
     if (!node) return '';
     const copy = node.cloneNode(true);
     copy.removeAttribute('display');
     copy.removeAttribute('opacity');
+    copy.removeAttribute('visibility');
     return copy.outerHTML;
   };
   const roads = markup => '<g fill="none" stroke-linecap="round">' + markup + '</g>';
@@ -1002,7 +1039,7 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings) {
       const group = path.parentElement;
       colors.set(path.getAttribute('d'), mapColorOverrides.get(group.getAttribute('data-color-fill')) ?? group.getAttribute('fill'));
     }
-    solids = '<g class="stack-buildings">' + axonometricBuildingMarkup(buildings, colors, explodedDepth, .56) + '</g>';
+    solids = '<g class="stack-buildings">' + axonometricBuildingMarkup(buildings, colors, camera, .56) + '</g>';
   }
 
   const point = pt('center');
@@ -1014,11 +1051,11 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings) {
       colorAttributes(mode + '/' + label) + '/><text x="333" y="' + (index * 16 + 12) + '" font-size="11">' + label + '</text>').join('');
   const titleY = categories.length >= 6 ? -20 : -13;
   return '<g class="exploded-plane" data-exploded-plane="' + mode + '" transform="translate(0 ' + y + ')" font-family="sans-serif" fill="#214e40">' +
-    '<ellipse rx="' + mapRadius + '" ry="' + (mapRadius * explodedDepth) + '" cy="4" fill="#d2d8d5"/>' +
-    '<g transform="scale(1 ' + explodedDepth + ')"><circle r="' + mapRadius + '" fill="' + ink +
+    '<ellipse rx="' + mapRadius + '" ry="' + (mapRadius * camera.depth) + '" cy="4" fill="#d2d8d5"/>' +
+    '<g transform="' + camera.transform + '"><circle r="' + mapRadius + '" fill="' + ink +
     '" stroke="#aab7ad" stroke-width="1.2" data-color-fill="layer/background"/>' +
     '<g clip-path="url(#exploded-extent)">' + ground + '</g></g>' + solids +
-    '<g transform="scale(1 ' + explodedDepth + ')">' + point + marker + '</g>' +
+    '<g transform="' + camera.transform + '">' + point + marker + '</g>' +
     '<text x="318" y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
     (note ? '<text x="318" y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g>';
 }
@@ -1046,6 +1083,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <button type="button" data-map-view="axonometric" aria-pressed="false">3D 보기</button>
         <button type="button" data-map-view="exploded" aria-pressed="false">분해도 보기</button>
       </div>
+    </div>
+    <div class="viewpoint-controls" role="group" aria-label="지도 시점" hidden>
+      <label>회전 <input type="range" data-view-adjust="rotation" min="-180" max="180" step="1" value="0"> <output data-view-value="rotation">0°</output></label>
+      <label>기울기 <input type="range" data-view-adjust="tilt" min="15" max="55" step="1" value="35"> <output data-view-value="tilt">35°</output></label>
     </div>
     <small class="axonometric-note" hidden>건물 높이는 층당 3m, 층수 정보가 없으면 6m로 추정합니다. 높이는 화면에 맞춰 줄어들 수 있습니다.</small>
     <p class="analysis-caption" role="status" hidden></p>
@@ -1101,7 +1142,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       </g>
       <g class="map-axonometric" display="none"></g>
       <g fill="#214e40" font-family="sans-serif">
-        <text class="map-north" y="${mapFrameTop + mapFrameInset + 13}" font-size="16" text-anchor="end">↑ N</text>
+        <g class="map-north" color="#214e40" aria-label="북쪽"></g>
         <g class="analysis-legend"></g>
         <g class="map-scale-position">${scaleBar(radius, 0, 0, '#214e40')}</g>
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
@@ -1125,6 +1166,20 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const planButton = card.querySelector('[data-map-view="plan"]');
   const axonometricButton = card.querySelector('[data-map-view="axonometric"]');
   const axonometricNote = card.querySelector('.axonometric-note');
+  const viewpointControls = card.querySelector('.viewpoint-controls');
+  const viewpointInputs = Array.from(viewpointControls.querySelectorAll('[data-view-adjust]'));
+  const viewpointOutputs = Array.from(viewpointControls.querySelectorAll('[data-view-value]'));
+  const currentViewpoint = () => mapViewpoints[showExploded ? 'exploded' : 'axonometric'];
+  let viewpointFrame = 0;
+  viewpointControls.addEventListener('input', event => {
+    const key = event.target.dataset.viewAdjust;
+    if (!key) return;
+    currentViewpoint()[key] = Number(event.target.value);
+    if (!viewpointFrame) viewpointFrame = requestAnimationFrame(() => {
+      viewpointFrame = 0;
+      if (card.isConnected) update();
+    });
+  });
   const explodedButton = card.querySelector('[data-map-view="exploded"]');
   const explodedSvg = card.querySelector('.editor-exploded');
   const explodedControls = card.querySelector('.exploded-controls');
@@ -1239,7 +1294,16 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     roadLayer.innerHTML = theme.roads;
     buildingLayer.innerHTML = theme.buildings;
     underlay.innerHTML = theme.underlay;
-    surface.replaceChildren();
+    surface.innerHTML = selectedAnalysis === 'nature' ? analysisData.naturalLandscape() : '';
+    for (const layer of ['green', 'water']) {
+      plan.querySelector('[data-analysis-context="' + layer + '"]').setAttribute(
+        'visibility', selectedAnalysis === 'nature' ? 'hidden' : 'visible'
+      );
+      setEditorLayerVisibility(svg, layer, editorVisibility[layer]);
+    }
+    for (const row of layerLegend.querySelectorAll('[data-map-layer="green"], [data-map-layer="water"]')) {
+      row.setAttribute('visibility', selectedAnalysis === 'nature' ? 'hidden' : 'visible');
+    }
     pointsLayer.innerHTML = theme.points;
     setAnalysisLegend(analysisLegend(selectedAnalysis, analysisLabels[selectedAnalysis], theme.bands));
     legend.removeAttribute('display');
@@ -1387,18 +1451,21 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (revision !== stackRevision || !showExploded || !card.isConnected) return;
 
     if (modes.includes('sunlight')) results.set('sunlight', sunlightSurface(analysisData, radius, sunlightDate));
+    if (modes.includes('nature')) results.set('nature', {markup:analysisData.naturalLandscape(), bands:natureBands});
     if (modes.includes('parcels') && !parcels.layer) results.set('parcels', {unavailable: true});
-    const {planes, bottom} = explodedLayout(modes);
+    const camera = mapCamera(mapViewpoints.exploded);
+    const {planes, top, bottom} = explodedLayout(modes, camera.depth);
     if (modes.some(mode => explodedBuildingModes.has(mode))) {
       axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
     }
     const thematic = new Set(Object.keys(analysisLabels));
     const title = '<title>대지분석 분해도</title>';
-    const left = -325, top = -210, width = 830, height = bottom - top;
+    const left = -325, width = 830, height = bottom - top;
     const frame = '<rect x="' + left + '" y="' + top + '" width="' + width + '" height="' + height + '" fill="#fff"/>';
     const guide = '<path d="M-205 0V' + planes.at(-1).y + 'M205 0V' + planes.at(-1).y +
       '" fill="none" stroke="#acb5af" stroke-width="1.2" stroke-dasharray="5 5"/>';
-    const compass = '<text x="474" y="-174" fill="#214e40" font-family="sans-serif" font-size="15" text-anchor="end">↑ N</text>';
+    const compass = '<g transform="translate(474 ' + (top + 32) + ')" fill="#214e40" color="#214e40" font-family="sans-serif">' +
+      northArrowMarkup(camera) + '</g>';
     const scale = '<g fill="#214e40" font-family="sans-serif">' + scaleBar(radius, 474, bottom - 42, '#214e40') + '</g>';
     let credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
     if (useOfficialBuildings && modes.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
@@ -1409,7 +1476,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
       frame + guide + compass + planes.map(plane => explodedLayerMarkup(
         plane, plan, thematic.has(plane.mode) ? themeLayer(plane.mode, analysisData, radius) : null,
-        results.get(plane.mode), axonometricBuildings
+        results.get(plane.mode), axonometricBuildings, camera
       )).join('') + scale + creditsMarkup;
     applyMapColors(explodedSvg);
     const unavailable = [...results].filter(([, result]) => result.unavailable).map(([mode]) => explodedLayerLabels[mode]);
@@ -1421,8 +1488,18 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   function update() {
     const { drawing, closed } = state;
     const showStack = showExploded && !drawing;
+    const show3D = showAxonometric && !drawing;
+    const camera = show3D ? mapCamera(mapViewpoints.axonometric) : null;
+    viewpointControls.hidden = !showStack && !show3D;
+    if (showStack || show3D) {
+      const viewpoint = currentViewpoint();
+      viewpointInputs.forEach((input, index) => {
+        input.value = viewpoint[input.dataset.viewAdjust];
+        viewpointOutputs[index].value = input.value + '°';
+      });
+    }
     svg.toggleAttribute('hidden', showStack);
-    const visibleLayerRows = Array.from(layerLegend.querySelectorAll('[data-map-layer]:not([display="none"])'));
+    const visibleLayerRows = Array.from(layerLegend.querySelectorAll('[data-map-layer]:not([display="none"]):not([visibility="hidden"])'));
     layerLegend.style.display = visibleLayerRows.length ? '' : 'none';
     visibleLayerRows.forEach((row, index) => row.setAttribute('transform', 'translate(0 ' + (33 + index * 17) + ')'));
     if (svg.isConnected && !showStack) {
@@ -1440,7 +1517,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       const right = halfWidth - mapFrameInset;
       legend.setAttribute('transform', 'translate(' + left + ' ' + upperY + ')');
       layerLegend.setAttribute('transform', 'translate(' + left + ' ' + lowerY + ')');
-      north.setAttribute('x', right);
+      north.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameTop + mapFrameInset + 13) + ')');
+      north.innerHTML = northArrowMarkup(camera);
       scalePosition.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameBottom - mapFrameInset - 4) + ')');
       svg.setAttribute('viewBox', -halfWidth + ' ' + mapFrameTop + ' ' + width + ' ' + (mapFrameBottom - mapFrameTop));
       paper.setAttribute('x', -halfWidth);
@@ -1461,7 +1539,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         vertices.append(dot);
       }
     }
-    const show3D = showAxonometric && !drawing;
     explodedControls.hidden = !showStack;
     explodedSvg.toggleAttribute('hidden', !showStack || !explodedLayers.length);
     dateInput.parentElement.hidden = select.value !== 'sunlight' && !(showStack && explodedLayers.includes('sunlight'));
@@ -1476,7 +1553,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     axonometricNote.hidden = !show3D;
     if (show3D && card.isConnected) {
       axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
-      updateAxonometricMap(axonometric, plan, buildingLayer, axonometricBuildings);
+      updateAxonometricMap(axonometric, plan, buildingLayer, axonometricBuildings, camera);
     } else {
       axonometric.replaceChildren();
     }
@@ -1595,7 +1672,7 @@ async function downloadMapSvg(svg, name, renderOfficialBuildings) {
  if (renderOfficialBuildings) for (const buildingLayer of svg.querySelectorAll('.editor-buildings, .building-layer, .stack-buildings')) {
   // Save a map image for this source without embedding its original vector outlines.
   const drawing = document.createElementNS(svgNamespace, 'svg');
-  const viewBox = buildingLayer.classList.contains('stack-buildings') ? '-310 -190 620 310' : svg.getAttribute('viewBox');
+  const viewBox = buildingLayer.classList.contains('stack-buildings') ? '-310 -330 620 590' : svg.getAttribute('viewBox');
   const [x, y, width, height] = viewBox.trim().split(/\s+/).map(Number);
   drawing.setAttribute('viewBox', viewBox);
   drawing.setAttribute('width', width * 3);
@@ -1629,7 +1706,7 @@ async function downloadMapSvg(svg, name, renderOfficialBuildings) {
  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,publicPlaces,source}, radius){
+function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,publicPlaces,trees = [],source}, radius){
  displayedRadius = radius;
  editorHost.replaceChildren();
  const unitsPerMetre = mapRadius / radius;
@@ -1658,12 +1735,17 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
   .filter(({p}) => Math.hypot(...p) <= mapRadius);
  const buildingSource = useOfficialBuildings ? '건물 · 행정안전부' : '건물 · OpenStreetMap';
  statusBox.textContent=address+' · 반경 '+radius.toLocaleString('ko-KR')+' m · '+origin[1].toFixed(6)+'° N, '+origin[0].toFixed(6)+'° E · '+source+' · '+buildingSource;
- const greenMarkup = polygonLayer(projectPolygons(greens ?? []), 'green-layer', greenFill, '#91ad76', '0.6', 'layer/green', 'fill stroke');
+ const greenPolygons = projectPolygons(greens ?? []);
+ const waterPolygons = projectPolygons(waterAreas);
+ const treePoints = trees.map(projectPoint).filter(([x, y]) => Math.hypot(x, y) <= mapRadius);
+ const greenMarkup = polygonLayer(greenPolygons, 'green-layer', greenFill, '#91ad76', '0.6', 'layer/green', 'fill stroke');
  const waterLines = waterways.map(({type, points}) => ({type, path: points.map(projectPoint)}))
   .filter(({path}) => crosses(path, false))
   .map(({type, path}) => '<path d="' + pathData(path) + '" stroke-width="' + (type === 'river' ? '2.4' : '1.6') + '"/>').join('');
- const streamMarkup = '<g class="waterway-layer" data-color-stroke="layer/water" fill="none" stroke="' + waterStroke + '" stroke-linecap="round" stroke-linejoin="round">' + waterLines + '</g>';
- const waterMarkup = polygonLayer(projectPolygons(waterAreas), 'water-layer', waterFill, waterStroke, '0.7', 'layer/water', 'fill stroke');
+ const streams = (color, key) => '<g class="waterway-layer" fill="none" stroke="' + color + '"' +
+  colorAttributes(key, 'stroke') + ' stroke-linecap="round" stroke-linejoin="round">' + waterLines + '</g>';
+ const streamMarkup = streams(waterStroke, 'layer/water');
+ const waterMarkup = polygonLayer(waterPolygons, 'water-layer', waterFill, waterStroke, '0.7', 'layer/water', 'fill stroke');
  // Established surface outlines cover their own centerlines.
  const parcelData = parcelsForView(origin, radius);
  const parcelRings = parcelData ? projectPolygons(parcelData.boundaries) : [];
@@ -1674,7 +1756,22 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  };
  const editableLandscape = '<g data-map-layer="green" data-analysis-context="green">' + greenMarkup + '</g>' +
   '<g data-map-layer="water" data-analysis-context="water">' + streamMarkup + waterMarkup + '</g>';
- renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
+ let natureMarkup;
+ function naturalLandscape() {
+  if (natureMarkup !== undefined) return natureMarkup;
+  const [[greenLabel, greenColor], [waterLabel, waterColor], [treeLabel, treeColor]] = natureBands;
+  const green = polygonLayer(greenPolygons, 'nature-green', greenColor, '#91ad76', '.55', 'nature/' + greenLabel, 'fill stroke');
+  const water = streams(waterColor, 'nature/' + waterLabel) +
+    polygonLayer(waterPolygons, 'nature-water', waterColor, waterStroke, '.65', 'nature/' + waterLabel, 'fill stroke');
+  const treeMarkup = treePoints.map(([x, y]) =>
+    '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="2.1"/>').join('');
+  natureMarkup = '<g data-map-layer="green">' + green + '</g><g data-map-layer="water">' + water + '</g>' +
+    '<g class="nature-trees" fill="' + treeColor + '" stroke="#fff" stroke-width=".45"' +
+    colorAttributes('nature/' + treeLabel) + '>' + treeMarkup + '</g>';
+  return natureMarkup;
+ }
+ renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places,
+  naturalLandscape, treeCount:treePoints.length}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
 }
 async function response(url, timeout=30000){const r=await fetch(url,{signal:AbortSignal.timeout(timeout)});if(!r.ok){const error=new Error('지도 서비스 응답 오류 ('+r.status+'). 잠시 후 다시 시도하세요.');error.status=r.status;throw error}return r}
 const greenTags = {
@@ -1797,12 +1894,16 @@ function parseFeatures(xml, extraDocuments = []) {
  const waterAreas = [];
  const waterways = [];
  const publicPlaces = [];
+ const trees = [];
  const addPlaces = (categories, point) => {
   if (!point.every(Number.isFinite)) return;
   for (const [group, band] of categories) publicPlaces.push({group, band, point});
  };
  for (const [id, node] of nodeElements) {
-  if (node.childElementCount) addPlaces(classifyPlaces(getTags(node)), nodes.get(id));
+  if (!node.childElementCount) continue;
+  const tags = getTags(node), point = nodes.get(id);
+  addPlaces(classifyPlaces(tags), point);
+  if (tags.get('natural') === 'tree' && point.every(Number.isFinite)) trees.push(point);
  }
  const greenMembers = new Set();
  const buildingMembers = new Set();
@@ -1874,7 +1975,7 @@ function parseFeatures(xml, extraDocuments = []) {
    waterways.push({type, points});
   }
  }
- return {ways, greens, buildingRelations, waterAreas, waterways, publicPlaces, missingAreaWays, missingAreaNodes};
+ return {ways, greens, buildingRelations, waterAreas, waterways, publicPlaces, trees, missingAreaWays, missingAreaNodes};
 }
 
 const osmApi = 'https://api.openstreetmap.org/api/0.6/';
