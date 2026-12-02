@@ -372,8 +372,10 @@ const diagramFontOptions = {
   serif: '"Noto Serif KR", Batang, serif',
   mono: '"D2Coding", "Malgun Gothic", monospace'
 };
-const defaultDiagramTypography = {font:'default', customFont:'', legendSize:100, markSize:100, hideText:false};
+const defaultDiagramTypography = {font:'default', customFont:'', legendSize:100, markSize:100, textColor:null};
 const diagramTypography = {...defaultDiagramTypography};
+const diagramDefaultTextColor = '#214e40';
+const originalDiagramTextFill = new WeakMap();
 
 function diagramFontFamily() {
   const name = diagramTypography.customFont.trim();
@@ -387,8 +389,10 @@ function applyDiagramTypography(root) {
   const family = diagramFontFamily();
   for (const label of root.querySelectorAll('text')) {
     label.setAttribute('font-family', family);
-    if (diagramTypography.hideText) label.setAttribute('display', 'none');
-    else label.removeAttribute('display');
+    if (!originalDiagramTextFill.has(label)) originalDiagramTextFill.set(label, label.getAttribute('fill'));
+    const color = diagramTypography.textColor ?? originalDiagramTextFill.get(label);
+    if (color) label.setAttribute('fill', color);
+    else label.removeAttribute('fill');
   }
 }
 
@@ -1173,7 +1177,11 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <input type="number" data-diagram-size="markSize" min="75" max="125" step="1" value="100">
         </label>
       </div>
-      <label><input type="checkbox" data-hide-diagram-text> 다이어그램 글자 숨기기</label>
+      <div class="color-option">
+        <span>다이어그램 글자색</span>
+        <input type="color" data-diagram-text-color aria-label="다이어그램 글자색 선택">
+        <input type="text" data-diagram-text-hex aria-label="다이어그램 글자색 HEX 코드" spellcheck="false" autocomplete="off">
+      </div>
       <small>직접 입력한 글꼴은 기기에 설치되어 있어야 표시됩니다.</small>
       <button type="button" data-reset-typography>기본 글자 설정으로</button>
     </details>
@@ -1295,13 +1303,16 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const typography = card.querySelector('.typography-settings');
   const fontSelect = typography.querySelector('[data-diagram-font]');
   const customFont = typography.querySelector('[data-custom-font]');
-  const hideDiagramText = typography.querySelector('[data-hide-diagram-text]');
+  const diagramTextColor = typography.querySelector('[data-diagram-text-color]');
+  const diagramTextHex = typography.querySelector('[data-diagram-text-hex]');
   const sizeInputs = [...typography.querySelectorAll('[data-diagram-size]')];
   function syncTypographyControls() {
     fontSelect.value = diagramTypography.font;
     customFont.value = diagramTypography.customFont;
     customFont.parentElement.hidden = fontSelect.value !== 'custom';
-    hideDiagramText.checked = diagramTypography.hideText;
+    diagramTextColor.value = diagramTypography.textColor ?? diagramDefaultTextColor;
+    diagramTextHex.value = diagramTextColor.value;
+    diagramTextHex.removeAttribute('aria-invalid');
     for (const input of sizeInputs) input.value = diagramTypography[input.dataset.diagramSize];
   }
   fontSelect.onchange = () => {
@@ -1323,9 +1334,29 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       input.value = diagramTypography[input.dataset.diagramSize];
     };
   }
-  hideDiagramText.onchange = () => {
-    diagramTypography.hideText = hideDiagramText.checked;
+  function changeDiagramTextColor(event) {
+    const input = event.target;
+    const committed = event.type !== 'input';
+    const color = normalizeHexColor(input.value, committed);
+    if (!color) {
+      if (committed) diagramTextHex.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    diagramTextHex.removeAttribute('aria-invalid');
+    diagramTextColor.value = color;
+    if (input === diagramTextColor || committed) diagramTextHex.value = color;
+    if (diagramTypography.textColor === color) return;
+    diagramTypography.textColor = color;
     update();
+  }
+
+  diagramTextColor.oninput = diagramTextColor.onchange = changeDiagramTextColor;
+  diagramTextHex.oninput = diagramTextHex.onchange = diagramTextHex.onblur = changeDiagramTextColor;
+  diagramTextHex.onkeydown = event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      diagramTextHex.blur();
+    }
   };
   typography.querySelector('[data-reset-typography]').onclick = () => {
     Object.assign(diagramTypography, defaultDiagramTypography);
@@ -1738,7 +1769,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
       if (useOfficialBuildings && explodedLayers.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
       if (parcels.credit && explodedLayers.includes('parcels')) credits.push(parcels.credit);
-      const exportHeight = diagramTypography.hideText ? height : height + 14 + credits.length * 14;
+      const exportHeight = height + 14 + credits.length * 14;
       copy.removeAttribute('class');
       copy.setAttribute('viewBox', [x, y, width, exportHeight].join(' '));
       copy.setAttribute('width', width);
@@ -1761,8 +1792,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (useOfficialBuildings && editorVisibility.buildings) credits.push(officialBuildingCredit);
     if (parcels.credit && parcelToggle.checked) credits.push(parcels.credit);
 
-    const {x: frameLeft, width, height: mapHeight} = svg.viewBox.baseVal;
-    const height = diagramTypography.hideText ? mapHeight : 690 + (credits.length - 1) * 14;
+    const {x: frameLeft, width} = svg.viewBox.baseVal;
+    const height = 690 + (credits.length - 1) * 14;
     copy.setAttribute('viewBox', frameLeft + ' ' + mapFrameTop + ' ' + width + ' ' + height);
     copy.setAttribute('width', width);
     copy.setAttribute('height', height);
@@ -1783,17 +1814,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 }
 
 function appendMapCredits(copy, credits, x, y) {
-  if (diagramTypography.hideText) {
-    for (const label of copy.querySelectorAll('text')) label.remove();
-    const metadata = document.createElementNS(svgNamespace, 'metadata');
-    metadata.textContent = credits.join('\n');
-    copy.append(metadata);
-    return;
-  }
   const creditGroup = document.createElementNS(svgNamespace, 'g');
   creditGroup.setAttribute('font-family', diagramFontFamily());
   creditGroup.setAttribute('font-size', '10');
-  creditGroup.setAttribute('fill', '#214e40');
+  creditGroup.setAttribute('fill', diagramTypography.textColor ?? diagramDefaultTextColor);
   credits.forEach((credit, index) => {
     const line = document.createElementNS(svgNamespace, 'text');
     line.setAttribute('x', x);
