@@ -68,7 +68,6 @@ export default {
     }
 
     const layer = url.searchParams.get('layer') ?? 'parcels';
-    if (layer === 'places') return searchPlaces(url, env, headers);
     if (layer !== 'parcels' && layer !== 'zoning') return json({ error: 'unknown_layer' }, 400, headers);
     const bounds = parcelBounds(url.searchParams);
     if (!bounds) return json({ error: 'invalid_coordinates_or_radius' }, 400, headers);
@@ -174,39 +173,4 @@ async function queryVworld(bounds, key, domain, dataset = 'LP_PA_CBND_BUBUN', zo
     }
   }
   return features;
-}
-
-async function searchPlaces(url, env, headers) {
-  const query = url.searchParams.get('q')?.trim();
-  if (!query || query.length > 120) return json({error:'invalid_place_query'}, 400, headers);
-  const key = env.VWORLD_API_KEY?.trim();
-  if (!key) return json({error:'place_search_not_configured'}, 503, headers);
-  const domain = env.VWORLD_DOMAIN?.trim() || url.origin;
-  const endpoint = new URL('https://api.vworld.kr/req/search');
-  endpoint.search = new URLSearchParams({
-    key, domain, service:'search', version:'2.0', request:'search', type:'PLACE',
-    query, size:'10', page:'1', format:'json', crs:'EPSG:4326'
-  });
-  try {
-    const upstream = await fetch(endpoint, {signal:AbortSignal.timeout(8000), redirect:'manual',
-      headers:{Accept:'application/json', Referer:domain.endsWith('/') ? domain : domain + '/'}});
-    if (!upstream.ok) return json({error:'place_provider_unavailable'}, 502, headers);
-    const {response} = await upstream.json();
-    if (response?.status === 'NOT_FOUND' || response?.status === 'ZERO_RESULT') return json({places:[]}, 200, headers);
-    if (response?.status !== 'OK' || !Array.isArray(response.result?.items)) {
-      return json({error:'place_provider_unavailable'}, 502, headers);
-    }
-    const places = [];
-    for (const item of response.result.items) {
-      const x = Number(item.point?.x), y = Number(item.point?.y);
-      const title = typeof item.title === 'string' ? item.title.replace(/<\/?b>/gi, '').trim() : '';
-      const address = item.address?.road || item.address?.parcel;
-      if (!title || !Number.isFinite(x) || !Number.isFinite(y) || x < 124 || x > 132 || y < 32 || y > 39) continue;
-      places.push({address:[title, address].filter(Boolean).join(' · '), origin:[x, y]});
-    }
-    headers.set('Cache-Control', 'public, max-age=300');
-    return json({places}, 200, headers);
-  } catch {
-    return json({error:'place_provider_unavailable'}, 502, headers);
-  }
 }
