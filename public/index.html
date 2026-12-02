@@ -45,6 +45,8 @@
 .annotation-row label.annotation-fill-toggle{display:inline-flex;align-items:center;gap:6px;min-height:36px}
 .annotation-fill-toggle input{accent-color:#214e40}
 .editor-map .map-annotations [data-resize-x]{cursor:crosshair;touch-action:none}
+.editor-map .map-annotations [data-rotate-annotation]{cursor:grab;touch-action:none}
+.editor-map.is-dragging-annotation .map-annotations [data-rotate-annotation]{cursor:grabbing}
 .editor-map:not(.is-annotating) .map-annotations [data-annotation]{cursor:grab;touch-action:none}
 .editor-map.is-dragging-annotation,.editor-map.is-dragging-annotation .map-annotations [data-annotation]{cursor:grabbing}
 .annotation-palette{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px;max-width:328px;margin:6px 0 4px}
@@ -1362,14 +1364,21 @@ function rotatedArrowEnd(position, end, angle = 0) {
   return [position[0] + dx * cos - dy * sin, position[1] + dx * sin + dy * cos];
 }
 
-function appendAnnotationResizeHandles(make, group, left, top, width, height) {
+function appendAnnotationHandles(make, group, left, top, width, height) {
   group.append(make('rect', {x:left,y:top,width,height,fill:'none',stroke:'#246b98',
-    'stroke-width':'1', 'stroke-dasharray':'4 3', 'pointer-events':'none', 'data-annotation-hit':''}));
+    'stroke-width':'1', 'stroke-dasharray':'4 3', 'pointer-events':'none', 'data-annotation-hit':'', 'data-annotation-box':''}));
   for (const dx of [-1, 1]) for (const dy of [-1, 1]) {
     group.append(make('rect', {x:left + (dx > 0 ? width : 0) - 5, y:top + (dy > 0 ? height : 0) - 5,
       width:10, height:10, rx:1, fill:'#fff', stroke:'#246b98', 'stroke-width':'1.5', 'data-annotation-hit':'',
       'data-resize-x':dx, 'data-resize-y':dy}));
   }
+  const middle = left + width / 2;
+  group.append(
+    make('path', {d:'M' + middle + ' ' + top + 'v-20', fill:'none', stroke:'#246b98', 'stroke-width':'1',
+      'pointer-events':'none', 'data-annotation-hit':''}),
+    make('circle', {cx:middle, cy:top - 20, r:6.5, fill:'#e6f2fb', stroke:'#246b98', 'stroke-width':'1.5',
+      'data-annotation-hit':'', 'data-rotate-annotation':''})
+  );
 }
 
 function resizedMapArrow(item, [sideX, sideY], dx, dy, scale) {
@@ -1422,14 +1431,19 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
         make('path', {d:'M' + -length + ' 0H' + shaftEnd, fill:'none', stroke:color, 'stroke-width':strokeWidth, 'stroke-linecap':'round'}),
         make('path', {d:'M0 0L' + -headLength + ' ' + head * .5 + 'V' + -head * .5 + 'Z', fill:color})
       );
-      if (interactive && id === selected) appendAnnotationResizeHandles(make, group, -length - 6, -head / 2 - 6, length + 12, head + 12);
+      if (interactive && id === selected) appendAnnotationHandles(make, group, -length - 6, -head / 2 - 6, length + 12, head + 12);
     } else if (kind === 'text') {
       const textX = camera ? x * camera.cosine - y * camera.sine : x;
       const textY = camera ? (x * camera.sine + y * camera.cosine) * camera.depth : y;
-      const label = make('text', {x:textX, y:textY, fill:color, 'font-size':size, 'font-family':'sans-serif', 'font-weight':'600', 'dominant-baseline':'middle', 'stroke':'#fff', 'stroke-width':'2', 'stroke-linejoin':'round', 'paint-order':'stroke'});
-      if (rotation) label.setAttribute('transform', 'rotate(' + rotation + ' ' + textX + ' ' + textY + ')');
+      group.setAttribute('transform', 'translate(' + textX + ' ' + textY + ') rotate(' + rotation + ')');
+      const label = make('text', {x:0, y:0, fill:color, 'font-size':size, 'font-family':'sans-serif', 'font-weight':'600', 'dominant-baseline':'middle', 'stroke':'#fff', 'stroke-width':'2', 'stroke-linejoin':'round', 'paint-order':'stroke'});
       label.textContent = text;
       group.append(label);
+      if (interactive && id === selected && layer.isConnected) {
+        layer.append(group);
+        const box = label.getBBox();
+        appendAnnotationHandles(make, group, box.x, box.y, Math.max(1, box.width), Math.max(1, box.height));
+      }
     } else {
       const width = item.width ?? size;
       const height = item.height ?? (kind === 'rectangle' ? size * .7 : size);
@@ -1444,7 +1458,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       group.append(kind === 'circle'
         ? make('ellipse', {rx:halfWidth, ry:halfHeight, ...paint})
         : make('rect', {x:-halfWidth, y:-halfHeight, width, height, ...paint}));
-      if (interactive && id === selected) appendAnnotationResizeHandles(make, group, -halfWidth, -halfHeight, width, height);
+      if (interactive && id === selected) appendAnnotationHandles(make, group, -halfWidth, -halfHeight, width, height);
     }
     layer.append(group);
   }
@@ -1639,17 +1653,56 @@ function setupMapAnnotations(card, svg, scale, state) {
       item.position[1] + (shiftX * sin + shiftY * cos) / scale
     ]};
   };
+  const rotateVector = ([x, y], degrees) => {
+    const angle = degrees * Math.PI / 180;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    return [x * cos - y * sin, x * sin + y * cos];
+  };
+  const resizedText = ({item, box, corner:[sideX, sideY]}, dx, dy) => {
+    const [localX, localY] = rotateVector([dx, dy], -(item.rotation ?? 0));
+    const diagonal = [box.width * sideX, box.height * sideY];
+    const ratio = 1 + (localX * diagonal[0] + localY * diagonal[1]) / (diagonal[0] ** 2 + diagonal[1] ** 2);
+    const fontSize = Math.max(8, item.size * ratio);
+    const fixed = [box.x + (sideX < 0 ? box.width : 0), box.y + (sideY < 0 ? box.height : 0)];
+    const shift = rotateVector(fixed, item.rotation ?? 0);
+    return {...item, size:fontSize, position:item.position.map((value, index) =>
+      value + shift[index] * (1 - fontSize / item.size) / scale)};
+  };
+  const rotationCenter = (item, box) => {
+    if (item.kind === 'arrow') {
+      const tip = rotatedArrowEnd(item.position, item.end, item.rotation);
+      return item.position.map((value, index) => (value + tip[index]) * scale / 2);
+    }
+    const offset = box ? rotateVector([box.x + box.width / 2, box.y + box.height / 2], item.rotation ?? 0) : [0, 0];
+    return item.position.map((value, index) => value * scale + offset[index]);
+  };
+  const rotateItem = ({item, pivot, point}, target) => {
+    const [x, y] = pivot;
+    const startAngle = Math.atan2(point.y - y, point.x - x);
+    const endAngle = Math.atan2(target.y - y, target.x - x);
+    const previous = item.rotation ?? 0;
+    const degrees = Math.round(previous + (endAngle - startAngle) * 180 / Math.PI);
+    const rotation = ((degrees % 360 + 540) % 360) - 180;
+    const offset = rotateVector(item.position.map((value, index) => value * scale - pivot[index]), rotation - previous);
+    const position = offset.map((value, index) => (value + pivot[index]) / scale);
+    const end = item.end?.map((value, index) => value + position[index] - item.position[index]) ?? null;
+    return {...item, position, end, rotation};
+  };
   const finishDrag = commit => {
     if (!drag) return;
-    const {item, offset, pointerId, preview} = drag;
+    const {item, offset, pointerId, preview, pivot} = drag;
     drag = null;
     if (svg.hasPointerCapture(pointerId)) svg.releasePointerCapture(pointerId);
     svg.classList.remove('is-dragging-annotation');
     if (commit && preview) {
       Object.assign(item, preview);
-      if (item.kind === 'arrow') {
+      if (pivot) {
+        rotation.value = item.rotation;
+        updatePreviews();
+        status.textContent = '회전 각도를 변경했습니다.';
+      } else if (item.kind === 'arrow' || item.kind === 'text') {
         size.value = item.size;
-        status.textContent = '화살표 길이와 화살촉 폭을 변경했습니다.';
+        status.textContent = item.kind === 'arrow' ? '화살표 길이와 화살촉 폭을 변경했습니다.' : '텍스트 크기를 변경했습니다.';
       } else {
         width.value = item.width;
         height.value = item.height;
@@ -1670,11 +1723,15 @@ function setupMapAnnotations(card, svg, scale, state) {
     const item = state.items.find(candidate => candidate.id === Number(hit.dataset.annotation));
     const handle = event.target.closest('[data-resize-x]');
     const corner = handle ? [Number(handle.dataset.resizeX), Number(handle.dataset.resizeY)] : null;
+    const turning = Boolean(event.target.closest('[data-rotate-annotation]'));
+    const outline = (corner || turning) && item.kind === 'text' && hit.querySelector('[data-annotation-box]');
+    const box = outline ? Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Number(outline.getAttribute(key))])) : null;
+    const pivot = turning ? rotationCenter(item, box) : null;
     event.preventDefault();
     svg.focus({preventScroll:true});
     select(item);
     const node = layer.querySelector('[data-selected-annotation]');
-    drag = {item, node, point, corner, pointerId:event.pointerId, transform:node.getAttribute('transform') ?? '', offset:[0, 0]};
+    drag = {item, node, point, corner, box, pivot, pointerId:event.pointerId, transform:node.getAttribute('transform') ?? '', offset:[0, 0]};
     svg.setPointerCapture(event.pointerId);
   });
   const updateDragOffset = event => {
@@ -1684,10 +1741,13 @@ function setupMapAnnotations(card, svg, scale, state) {
     const dx = point.x - drag.point.x, dy = point.y - drag.point.y;
     const moved = Math.hypot(dx, dy) >= 2 || svg.classList.contains('is-dragging-annotation');
     if (moved) {
-      if (drag.corner) drag.preview = drag.item.kind === 'arrow'
-        ? resizedMapArrow(drag.item, drag.corner, dx, dy, scale)
-        : resizedShape(drag, dx, dy);
-      else drag.offset = translation(drag.item, dx / scale, dy / scale);
+      if (drag.pivot) {
+        if (Math.hypot(point.x - drag.pivot[0], point.y - drag.pivot[1]) >= 2) drag.preview = rotateItem(drag, point);
+      } else if (drag.corner) {
+        if (drag.item.kind === 'arrow') drag.preview = resizedMapArrow(drag.item, drag.corner, dx, dy, scale);
+        else if (drag.item.kind === 'text') drag.preview = resizedText(drag, dx, dy);
+        else drag.preview = resizedShape(drag, dx, dy);
+      } else drag.offset = translation(drag.item, dx / scale, dy / scale);
     }
     return moved;
   };
@@ -1750,7 +1810,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       camera = viewCamera;
       controls.disabled = !canEdit;
       hint.textContent = canEdit
-        ? '도형과 화살표는 몸체를 끌어 옮기고, 네모 손잡이를 끌어 길이와 폭을 바꾸세요.'
+        ? '요소를 선택한 뒤 네모 손잡이로 크기를 조절하고, 둥근 손잡이로 회전하세요.'
         : '도형과 텍스트는 2D 보기에서 편집할 수 있습니다.';
       if (!canEdit) setAction(null);
       redraw();
