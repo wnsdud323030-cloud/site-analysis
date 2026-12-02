@@ -41,6 +41,12 @@
 .annotation-status{margin:4px 0;font-size:14px;color:#326753}
 .editor-map:not(.is-annotating):not(.is-drawing) [data-annotation]{cursor:pointer}
 .editor-map [data-selected-annotation]{filter:drop-shadow(0 0 2px #176ca6)}
+.editor-map:not(.is-drawing):not(.is-annotating) .map-annotations [data-annotation]{cursor:grab;touch-action:none}
+.editor-map.is-dragging-annotation,.editor-map.is-dragging-annotation .map-annotations [data-annotation]{cursor:grabbing}
+.annotation-palette{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px;max-width:760px;margin:6px 0 4px}
+.annotation-palette button{display:grid;justify-items:center;align-content:center;gap:2px;min-height:52px;padding:4px 2px;font-size:12px;line-height:1.3}
+.annotation-palette button[aria-pressed="true"]{background:#e7f2ec;border-color:#326753;color:#173d30}
+.annotation-palette svg{width:26px;height:26px}
 .editor-map[hidden],.exploded-controls[hidden]{display:none}
 .exploded-controls{margin:10px 0;padding:10px 12px;border:1px solid #becac0;border-radius:6px}
 .exploded-controls ol{padding-left:26px;margin:8px 0}
@@ -1170,24 +1176,41 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
 }
 
 const annotationKinds = {
-  arrow: '화살표',
-  text: '텍스트',
-  entrance: '출입구',
-  target: '중심점',
-  view: '조망점',
-  sun: '태양',
-  tree: '수목'
+  arrow: '화살표', text: '텍스트', entrance: '출입구', pedestrian: '보행 동선',
+  vehicle: '차량 진입', parking: '주차장', bike: '자전거', bus: '버스 정류장',
+  target: '중심점', view: '조망점', landmark: '랜드마크', gathering: '모임 공간',
+  sun: '태양', wind: '바람', tree: '수목', water: '수공간',
+  slope: '경사', noise: '소음', barrier: '단절', danger: '주의'
 };
 
 const annotationSymbolPaths = {
   entrance: 'M0 2L6 13H-6Z M-9 18H9',
+  pedestrian: 'M2 2A2 2 0 1 1-2 2A2 2 0 1 1 2 2Z M0 6L-2 13L2 16L4 21M-2 13L-6 20M-6 12L0 7L4 11H8',
+  vehicle: 'M-10 15V10L-6 4H6L10 10V15Z M-10 10H10M-7 15V18M7 15V18M-7 12H-5M5 12H7',
+  parking: 'M-8 1H8Q10 1 10 3V17Q10 19 8 19H-8Q-10 19-10 17V3Q-10 1-8 1Z M-3 15V5H1A3 3 0 0 1 1 11H-3',
+  bike: 'M-2 14A4 4 0 1 1-10 14A4 4 0 1 1-2 14Z M11 14A4 4 0 1 1 3 14A4 4 0 1 1 11 14Z M-6 14L-2 7H3L0 14H-6M7 14L3 5H6M-4 7H-1',
+  bus: 'M-8 15V5Q-8 2-5 2H5Q8 2 8 5V15Z M-8 10H8M-5 15V18M5 15V18M-5 13H-4M4 13H5',
   target: 'M9 10A9 9 0 1 1-9 10A9 9 0 1 1 9 10Z M-12 10H12M0-2V22',
   view: 'M-11 10Q0-4 11 10Q0 24-11 10Z M3 10A3 3 0 1 1-3 10A3 3 0 1 1 3 10Z',
+  landmark: 'M0 0L3 7L11 8L5 13L7 21L0 17L-7 21L-5 13L-11 8L-3 7Z',
+  gathering: 'M2 4A2 2 0 1 1-2 4A2 2 0 1 1 2 4Z M-5 12V10Q0 6 5 10V12 M-9 10A2 2 0 1 0-5 10A2 2 0 1 0-9 10Z M5 10A2 2 0 1 0 9 10A2 2 0 1 0 5 10Z M-11 18V16Q-7 12-3 16V18M3 18V16Q7 12 11 16V18',
   sun: 'M5 10A5 5 0 1 1-5 10A5 5 0 1 1 5 10Z M0-1V2M0 18V21M-11 10H-8M8 10H11M-8 2L-6 4M6 16L8 18M-8 18L-6 16M6 4L8 2',
-  tree: 'M-8 11L0 1L8 11H4L10 17H-10L-4 11Z M0 17V21'
+  wind: 'M-11 6H5Q10 6 8 2Q6 0 4 2M-11 10H9Q14 10 11 14M-8 14H1Q6 14 4 18Q2 20 0 18',
+  tree: 'M-8 11L0 1L8 11H4L10 17H-10L-4 11Z M0 17V21',
+  water: 'M0 0C-2 5-7 9-7 13A7 7 0 0 0 7 13C7 9 2 5 0 0Z M-4 13Q-4 16-1 17',
+  slope: 'M-10 18L10 5V18Z M-9 10L2 3M-2 3H2L1 7',
+  noise: 'M-10 7H-6L0 2V18L-6 13H-10Z M4 6Q8 10 4 14M7 3Q14 10 7 17',
+  barrier: 'M-11 7H11M-11 13H11M-9 13V19M9 13V19M-8 13L-3 7M-1 13L4 7M6 13L11 7',
+  danger: 'M0 0L11 19H-11Z M0 7V12M0 15V15.4'
 };
 
-function drawMapAnnotations(layer, items, scale, camera, selected) {
+function annotationPreview(kind) {
+  const shape = kind === 'text' ? '<text x="0" y="16" font-size="17" font-weight="650" text-anchor="middle" fill="currentColor" stroke="none">가</text>'
+    : '<path d="' + (kind === 'arrow' ? 'M-10 10H9M4 5L9 10L4 15' : annotationSymbolPaths[kind]) + '"/>';
+  return '<svg viewBox="-14 -4 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + shape + '</svg>';
+}
+
+function drawMapAnnotations(layer, items, scale, camera, selected, interactive = false) {
   const project = ([x, y]) => camera
     ? [(x * camera.cosine - y * camera.sine) * scale, (x * camera.sine + y * camera.cosine) * scale * camera.depth]
     : [x * scale, y * scale];
@@ -1207,6 +1230,10 @@ function drawMapAnnotations(layer, items, scale, camera, selected) {
       const angle = Math.atan2(endY - y, endX - x) * 180 / Math.PI;
       const head = Math.min(size * .55, length * .55);
       group.setAttribute('transform', 'translate(' + endX + ' ' + endY + ') rotate(' + angle + ')');
+      if (interactive) group.append(make('path', {
+        d:'M' + -length + ' 0H0', fill:'none', stroke:'transparent',
+        'stroke-width':Math.max(16, size / 4), 'pointer-events':'stroke', 'data-annotation-hit':''
+      }));
       group.append(
         make('path', {d:'M' + -length + ' 0H' + -head / 2, fill:'none', stroke:color, 'stroke-width':Math.max(1.5, size / 8), 'stroke-linecap':'round'}),
         make('path', {d:'M0 0L' + -head + ' ' + head * .5 + 'V' + -head * .5 + 'Z', fill:color})
@@ -1217,6 +1244,9 @@ function drawMapAnnotations(layer, items, scale, camera, selected) {
       group.append(label);
     } else {
       group.setAttribute('transform', 'translate(' + x + ' ' + y + ') scale(' + size / 22 + ') translate(0 -10)');
+      if (interactive) group.append(make('rect', {
+        x:-14, y:-4, width:28, height:28, fill:'transparent', 'data-annotation-hit':''
+      }));
       group.append(make('path', {d:annotationSymbolPaths[kind], fill:'#fff', 'fill-opacity':'.85', stroke:color, 'stroke-width':'1.8', 'stroke-linecap':'round', 'stroke-linejoin':'round'}));
     }
     layer.append(group);
@@ -1228,17 +1258,20 @@ function setupMapAnnotations(card, svg, scale, state) {
   const controls = panel.querySelector('[data-annotation-controls]');
   const hint = panel.querySelector('[data-annotation-hint]');
   const layer = svg.querySelector('.map-annotations');
+  const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['kind', 'list', 'text', 'text-label', 'color', 'size', 'add', 'move', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'add', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
-  const {kind, list, text, color, size, add, move, remove, cancel, status} = elements;
+  const {list, text, color, size, add, remove, cancel, status} = elements;
+  let kind = state.items.find(item => item.id === state.selected)?.kind ?? 'arrow';
+  let drag = null;
   let editable = false;
   let camera = null;
   let action = null;
   let arrowStart = null;
   const selected = () => state.items.find(item => item.id === state.selected);
-  const redraw = () => drawMapAnnotations(layer, state.items, scale, camera, editable && panel.open ? state.selected : null);
+  const redraw = () => drawMapAnnotations(layer, state.items, scale, camera, editable ? state.selected : null, editable);
   const refreshList = () => {
     list.replaceChildren(new Option('선택 안 함', ''));
     for (const item of state.items) list.add(new Option(item.id + '. ' + (item.text || annotationKinds[item.kind]), item.id));
@@ -1253,15 +1286,16 @@ function setupMapAnnotations(card, svg, scale, state) {
   };
   const updateControls = () => {
     const item = selected();
-    elements['text-label'].hidden = (item?.kind ?? kind.value) !== 'text';
-    move.disabled = remove.disabled = !item;
+    elements['text-label'].hidden = kind !== 'text';
+    remove.disabled = !item;
+    for (const button of palette) button.setAttribute('aria-pressed', button.dataset.annotationKind === kind);
     redraw();
   };
   const select = item => {
     state.selected = item?.id ?? null;
     list.value = state.selected ?? '';
     if (item) {
-      kind.value = item.kind;
+      kind = item.kind;
       color.value = item.color;
       size.value = item.size;
       text.value = item.text ?? '';
@@ -1275,9 +1309,12 @@ function setupMapAnnotations(card, svg, scale, state) {
     redraw();
   };
   list.onchange = () => select(state.items.find(item => item.id === Number(list.value)));
-  kind.onchange = () => {
+  for (const button of palette) button.onclick = () => {
+    kind = button.dataset.annotationKind;
     select(null);
     text.value = '';
+    if (kind === 'text') text.focus();
+    else add.click();
   };
   const edit = () => {
     const item = selected();
@@ -1292,7 +1329,7 @@ function setupMapAnnotations(card, svg, scale, state) {
   };
   color.oninput = size.oninput = text.oninput = edit;
   add.onclick = () => {
-    if (kind.value === 'text' && !text.value.trim()) {
+    if (kind === 'text' && !text.value.trim()) {
       status.textContent = '지도에 넣을 글을 입력하세요.';
       text.focus();
       return;
@@ -1303,13 +1340,83 @@ function setupMapAnnotations(card, svg, scale, state) {
       return;
     }
     select(null);
-    setAction('add', kind.value === 'arrow' ? '지도에서 화살표의 시작점을 클릭하세요.' : '지도에서 놓을 위치를 클릭하세요.');
+    setAction('add', kind === 'arrow' ? '지도에서 화살표의 시작점을 클릭하세요.' : '지도에서 놓을 위치를 클릭하세요.');
     svg.focus({preventScroll:true});
   };
-  move.onclick = () => {
-    setAction('move', selected().kind === 'arrow' ? '화살표 시작점을 옮길 위치를 클릭하세요.' : '새 위치를 클릭하세요.');
-    svg.focus({preventScroll:true});
+  const mapPoint = event => {
+    const matrix = svg.getScreenCTM();
+    return matrix && new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
   };
+  const translation = (item, dx, dy) => {
+    const frame = svg.viewBox.baseVal;
+    return [dx, dy].map((delta, axis) => {
+      const origin = axis === 0 ? frame.x : frame.y;
+      const extent = axis === 0 ? frame.width : frame.height;
+      const start = item.position[axis];
+      const end = item.end?.[axis] ?? start;
+      const minimum = Math.min(0, origin / scale - Math.min(start, end));
+      const maximum = Math.max(0, (origin + extent) / scale - Math.max(start, end));
+      return Math.max(minimum, Math.min(maximum, delta));
+    });
+  };
+  const translate = (item, offset) => {
+    item.position = item.position.map((value, axis) => value + offset[axis]);
+    if (item.end) item.end = item.end.map((value, axis) => value + offset[axis]);
+  };
+  const finishDrag = commit => {
+    if (!drag) return;
+    const {item, offset, pointerId} = drag;
+    drag = null;
+    if (svg.hasPointerCapture(pointerId)) svg.releasePointerCapture(pointerId);
+    svg.classList.remove('is-dragging-annotation');
+    if (commit && offset.some(Boolean)) {
+      translate(item, offset);
+      status.textContent = '위치를 변경했습니다.';
+    }
+    redraw();
+  };
+  svg.addEventListener('pointerdown', event => {
+    if (!editable || action || drag || event.button !== 0 || !event.isPrimary) return;
+    const hit = event.target.closest('.map-annotations [data-annotation]');
+    if (!hit) return;
+    const point = mapPoint(event);
+    if (!point) return;
+    const item = state.items.find(candidate => candidate.id === Number(hit.dataset.annotation));
+    event.preventDefault();
+    svg.focus({preventScroll:true});
+    select(item);
+    const node = layer.querySelector('[data-selected-annotation]');
+    drag = {item, node, point, pointerId:event.pointerId, transform:node.getAttribute('transform') ?? '', offset:[0, 0]};
+    svg.setPointerCapture(event.pointerId);
+  });
+  svg.addEventListener('pointermove', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const point = mapPoint(event);
+    if (!point) return;
+    const dx = point.x - drag.point.x, dy = point.y - drag.point.y;
+    if (Math.hypot(dx, dy) < 2 && !svg.classList.contains('is-dragging-annotation')) return;
+    const [x, y] = drag.offset = translation(drag.item, dx / scale, dy / scale);
+    drag.node.setAttribute('transform', 'translate(' + x * scale + ' ' + y * scale + ') ' + drag.transform);
+    svg.classList.add('is-dragging-annotation');
+  });
+  svg.addEventListener('pointerup', event => {
+    if (drag?.pointerId === event.pointerId) finishDrag(true);
+  });
+  const cancelPointer = event => {
+    if (drag?.pointerId === event.pointerId) finishDrag(false);
+  };
+  svg.addEventListener('pointercancel', cancelPointer);
+  svg.addEventListener('lostpointercapture', cancelPointer);
+  svg.addEventListener('keydown', event => {
+    const offsets = {ArrowLeft:[-1, 0], ArrowRight:[1, 0], ArrowUp:[0, -1], ArrowDown:[0, 1]};
+    const direction = offsets[event.key];
+    const item = selected();
+    if (!editable || action || drag || !item || !direction) return;
+    event.preventDefault();
+    const [dx, dy] = direction.map(value => value * (event.shiftKey ? 10 : 2) / scale);
+    translate(item, translation(item, dx, dy));
+    redraw();
+  });
   remove.onclick = () => {
     state.items.splice(state.items.indexOf(selected()), 1);
     select(null);
@@ -1318,8 +1425,9 @@ function setupMapAnnotations(card, svg, scale, state) {
   };
   cancel.onclick = () => setAction(null);
   card.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && action) {
+    if (event.key === 'Escape' && (action || drag)) {
       event.preventDefault();
+      finishDrag(false);
       setAction(null);
     }
   });
@@ -1328,37 +1436,25 @@ function setupMapAnnotations(card, svg, scale, state) {
 
   return {
     updateMode(canEdit, viewCamera) {
+      finishDrag(false);
       editable = canEdit;
       camera = viewCamera;
       controls.disabled = !canEdit;
       hint.textContent = canEdit
-        ? '기호와 텍스트를 2D 지도에 배치하세요. 3D와 분해도, SVG에도 표시됩니다.'
+        ? '기호를 골라 배치하고, 지도에서 바로 끌어 옮기세요. 선택한 기호는 방향키로도 이동할 수 있습니다.'
         : '기호를 추가하거나 수정하려면 2D 보기로 전환하고 경계 그리기를 마치세요.';
       if (!canEdit) setAction(null);
       redraw();
     },
     onMapClick(event) {
-      if (!editable || !panel.open) return;
-      if (!action) {
-        const hit = event.target.closest('[data-annotation]');
-        if (hit) select(state.items.find(item => item.id === Number(hit.dataset.annotation)));
-        return;
-      }
-      const matrix = svg.getScreenCTM();
-      if (!matrix) return;
-      const {x, y} = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+      if (!editable || !panel.open || !action) return;
+      const point = mapPoint(event);
+      if (!point) return;
+      const {x, y} = point;
       const frame = svg.viewBox.baseVal;
       if (x < frame.x || x > frame.x + frame.width || y < frame.y || y > frame.y + frame.height) return;
       const position = [x / scale, y / scale];
-      if (action === 'move') {
-        const item = selected();
-        if (item.end) item.end = item.end.map((value, index) => value + position[index] - item.position[index]);
-        item.position = position;
-        select(item);
-        status.textContent = '위치를 변경했습니다.';
-        return;
-      }
-      if (kind.value === 'arrow') {
+      if (kind === 'arrow') {
         if (!arrowStart) {
           arrowStart = position;
           status.textContent = '화살표 끝점을 클릭하세요.';
@@ -1367,15 +1463,15 @@ function setupMapAnnotations(card, svg, scale, state) {
         if (Math.hypot(x - arrowStart[0] * scale, y - arrowStart[1] * scale) < 4) return;
       }
       if (!size.reportValidity() || !Number.isFinite(size.valueAsNumber)) return;
-      if (kind.value === 'text' && !text.value.trim()) {
+      if (kind === 'text' && !text.value.trim()) {
         status.textContent = '지도에 넣을 글을 입력하세요.';
         text.focus();
         return;
       }
       const item = {
-        id: state.nextId++, kind: kind.value, position: arrowStart ?? position,
+        id: state.nextId++, kind: kind, position: arrowStart ?? position,
         end: arrowStart ? position : null, color: color.value, size: size.valueAsNumber,
-        text: kind.value === 'text' ? text.value.trim() : ''
+        text: kind === 'text' ? text.value.trim() : ''
       };
       state.items.push(item);
       refreshList();
@@ -1472,9 +1568,12 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <summary>지도에 기호 추가</summary>
       <p class="annotation-hint" data-annotation-hint>2D 지도에서 배치한 기호와 텍스트는 SVG에 함께 저장됩니다.</p>
       <fieldset data-annotation-controls aria-label="기호 편집">
+        <div class="annotation-palette" data-annotation-palette role="group" aria-label="추가할 요소">
+          ${Object.entries(annotationKinds).map(([kind, label]) =>
+            '<button type="button" data-annotation-kind="' + kind + '" aria-pressed="false">' +
+            annotationPreview(kind) + '<span>' + label + '</span></button>').join('')}
+        </div>
         <div class="annotation-row">
-          <label>추가할 요소 <select data-annotation-kind>${Object.entries(annotationKinds).map(([kind, label]) =>
-            '<option value="' + kind + '">' + label + '</option>').join('')}</select></label>
           <button type="button" data-annotation-add>지도에 배치</button>
           <button type="button" data-annotation-cancel hidden>취소</button>
         </div>
@@ -1483,7 +1582,6 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
           <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
           <label>크기 <input type="number" min="8" max="72" step="1" value="20" data-annotation-size></label>
-          <button type="button" data-annotation-move disabled>위치 변경</button>
           <button type="button" data-annotation-remove disabled>삭제</button>
         </div>
       </fieldset>
@@ -2102,6 +2200,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     copy.removeAttribute('class');
     copy.removeAttribute('tabindex');
     for (const selected of copy.querySelectorAll('[data-selected-annotation]')) selected.removeAttribute('data-selected-annotation');
+    for (const hit of copy.querySelectorAll('[data-annotation-hit]')) hit.remove();
     const savedIn3D = axonometric.getAttribute('display') !== 'none';
     copy.querySelector(savedIn3D ? '.map-plan' : '.map-axonometric').remove();
     for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
