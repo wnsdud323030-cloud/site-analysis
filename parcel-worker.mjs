@@ -7,9 +7,33 @@ const zoningDatasets = [
   ['LT_C_UQ114', 'conservation']
 ];
 
+const urbanZoneNames = {
+  제1종전용주거지역: 'UQA111',
+  제2종전용주거지역: 'UQA112',
+  제1종일반주거지역: 'UQA121',
+  제2종일반주거지역: 'UQA122',
+  제3종일반주거지역: 'UQA123',
+  준주거지역: 'UQA130',
+  중심상업지역: 'UQA210',
+  일반상업지역: 'UQA220',
+  근린상업지역: 'UQA230',
+  유통상업지역: 'UQA240',
+  전용공업지역: 'UQA310',
+  일반공업지역: 'UQA320',
+  준공업지역: 'UQA330',
+  보전녹지지역: 'UQA410',
+  생산녹지지역: 'UQA420',
+  자연녹지지역: 'UQA430'
+};
+const urbanZoneNamePattern = new RegExp(Object.keys(urbanZoneNames).join('|'), 'g');
+
 function urbanZoneCode(properties) {
   const values = Object.values(properties ?? {}).filter(value => typeof value === 'string');
-  const codes = new Set(values.flatMap(value => (value.toUpperCase().match(/UQA[1-4]\d{2}(?!\d)/g) ?? [])));
+  const codes = new Set();
+  for (const value of values) {
+    for (const code of value.toUpperCase().match(/UQA[1-4]\d{2}/g) ?? []) codes.add(code);
+    for (const name of value.replace(/\s/g, '').match(urbanZoneNamePattern) ?? []) codes.add(urbanZoneNames[name]);
+  }
   return codes.size === 1 ? [...codes][0] : null;
 }
 
