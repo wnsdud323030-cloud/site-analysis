@@ -118,7 +118,6 @@ const editorVisibility = Object.fromEntries(Object.keys(editorLayerLabels).map(l
 const analysisLabels = {
   base: '기본 지도',
   levels: '건물 층수',
-  lowHigh: '저층·고층 분포',
   roads: '도로 위계',
   transit: '대중교통',
   facilities: '생활시설',
@@ -132,7 +131,6 @@ let simplifyAnalysisContext = true;
 // Keep the subject prominent while retaining enough map detail to orient the reader.
 const analysisContext = {
   levels:     { roads:.32, green:.24, water:.32, parcels:.14 },
-  lowHigh:    { roads:.30, green:.22, water:.28, parcels:.12 },
   roads:      { buildings:.15, green:.24, water:.33, parcels:.11 },
   transit:    { buildings:.16, roads:.38, green:.22, water:.30, parcels:.12 },
   facilities: { roads:.29, green:.23, water:.32, parcels:.13 },
@@ -155,9 +153,6 @@ function applyAnalysisContext(svg, mode, simplified) {
 }
 const levelBands = [
   ['1–2층', '#d3e8f5'], ['3–4층', '#9fc9e2'], ['5–9층', '#588db8'], ['10층 이상', '#244f75'], ['층수 미등록', '#c5c8c0']
-];
-const heightBands = [
-  ['1–4층 · 저층', '#8a63a9'], ['5–9층 · 중간', '#bfc5bc'], ['10층 이상 · 고층', '#bb4467'], ['층수 미등록', '#e1e2dc']
 ];
 const roadBands = [
   ['간선도로', '#1c6388', 4.1], ['연결도로', '#3886a9', 3], ['생활도로', '#66a1b6', 2], ['보행로·기타', '#9cbfc5', 1.4]
@@ -272,18 +267,16 @@ function themeLayer(mode, data, radius) {
     buildings: polygonLayer(buildings.map(item => item.rings), 'building-footprints', baseColor, baseColor, '.45'),
     underlay: '', points: '', bands: [], layerName: '', description: ''
   };
-  if (mode === 'levels' || mode === 'lowHigh') {
-    const fine = mode === 'levels';
+  if (mode === 'levels') {
     const known = buildings.filter(item => item.levels !== null).length;
-    layer.bands = fine ? levelBands : heightBands;
+    layer.bands = levelBands;
     layer.layerName = 'buildings';
-    const limits = fine ? [2, 4, 9, Infinity] : [4, 9, Infinity];
+    const limits = [2, 4, 9, Infinity];
     layer.buildings = buildShapes(layer.bands, levels =>
       levels === null ? limits.length : limits.findIndex(limit => levels <= limit));
 
     layer.description = '지상층수 자료 ' + known.toLocaleString('ko-KR') + ' / ' +
-      buildings.length.toLocaleString('ko-KR') + '동. ' +
-      (fine ? '층수 미등록 건물은 회색으로 표시합니다.' : '저층과 고층 구간은 다이어그램용 분류입니다.');
+      buildings.length.toLocaleString('ko-KR') + '동. 층수 미등록 건물은 회색으로 표시합니다.';
   } else if (mode === 'roads') {
     layer.bands = roadBands;
     layer.layerName = 'roads';
