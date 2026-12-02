@@ -1233,7 +1233,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       if (interactive) group.append(make('rect', {
         x:-14, y:-4, width:28, height:28, fill:'transparent', 'data-annotation-hit':''
       }));
-      group.append(make('path', {d:annotationShapePaths[kind], fill:'none', stroke:color, 'stroke-width':'1.6', 'stroke-linecap':'round', 'stroke-linejoin':'round'}));
+      group.append(make('path', {d:annotationShapePaths[kind], fill:'none', stroke:color, 'stroke-width':Math.max(1.6, 24 / size), 'stroke-linejoin':'round'}));
     }
     layer.append(group);
   }
