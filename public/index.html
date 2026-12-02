@@ -1196,9 +1196,7 @@ function rotatedArrowEnd(position, end, angle = 0) {
 }
 
 function drawMapAnnotations(layer, items, scale, camera, selected, interactive = false) {
-  const project = ([x, y]) => camera
-    ? [(x * camera.cosine - y * camera.sine) * scale, (x * camera.sine + y * camera.cosine) * scale * camera.depth]
-    : [x * scale, y * scale];
+  const groundTransform = camera ? camera.transform + ' ' : '';
   const make = (name, attributes) => {
     const element = document.createElementNS(svgNamespace, name);
     for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
@@ -1206,15 +1204,15 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
   };
   layer.replaceChildren();
   for (const {id, kind, position, end, color, size, text, rotation = 0} of items) {
-    const [x, y] = project(position);
+    const [x, y] = position.map(value => value * scale);
     const group = make('g', {'data-annotation':id});
     if (id === selected) group.setAttribute('data-selected-annotation', '');
     if (kind === 'arrow') {
-      const [endX, endY] = project(rotatedArrowEnd(position, end, rotation));
+      const [endX, endY] = rotatedArrowEnd(position, end, rotation).map(value => value * scale);
       const length = Math.hypot(endX - x, endY - y);
       const angle = Math.atan2(endY - y, endX - x) * 180 / Math.PI;
       const head = Math.min(size * .55, length * .55);
-      group.setAttribute('transform', 'translate(' + endX + ' ' + endY + ') rotate(' + angle + ')');
+      group.setAttribute('transform', groundTransform + 'translate(' + endX + ' ' + endY + ') rotate(' + angle + ')');
       if (interactive) group.append(make('path', {
         d:'M' + -length + ' 0H0', fill:'none', stroke:'transparent',
         'stroke-width':Math.max(16, size / 4), 'pointer-events':'stroke', 'data-annotation-hit':''
@@ -1224,12 +1222,14 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
         make('path', {d:'M0 0L' + -head + ' ' + head * .5 + 'V' + -head * .5 + 'Z', fill:color})
       );
     } else if (kind === 'text') {
-      const label = make('text', {x, y, fill:color, 'font-size':size, 'font-family':'sans-serif', 'font-weight':'600', 'dominant-baseline':'middle', 'stroke':'#fff', 'stroke-width':'2', 'stroke-linejoin':'round', 'paint-order':'stroke'});
-      if (rotation) label.setAttribute('transform', 'rotate(' + rotation + ' ' + x + ' ' + y + ')');
+      const textX = camera ? x * camera.cosine - y * camera.sine : x;
+      const textY = camera ? (x * camera.sine + y * camera.cosine) * camera.depth : y;
+      const label = make('text', {x:textX, y:textY, fill:color, 'font-size':size, 'font-family':'sans-serif', 'font-weight':'600', 'dominant-baseline':'middle', 'stroke':'#fff', 'stroke-width':'2', 'stroke-linejoin':'round', 'paint-order':'stroke'});
+      if (rotation) label.setAttribute('transform', 'rotate(' + rotation + ' ' + textX + ' ' + textY + ')');
       label.textContent = text;
       group.append(label);
     } else {
-      group.setAttribute('transform', 'translate(' + x + ' ' + y + ') rotate(' + rotation + ') scale(' + size / 20 + ') translate(0 -10)');
+      group.setAttribute('transform', groundTransform + 'translate(' + x + ' ' + y + ') rotate(' + rotation + ') scale(' + size / 20 + ') translate(0 -10)');
       if (interactive) group.append(make('rect', {
         x:-14, y:-4, width:28, height:28, fill:'transparent', 'data-annotation-hit':''
       }));
