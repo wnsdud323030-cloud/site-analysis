@@ -30,9 +30,13 @@
 .color-settings{margin:8px 0 12px;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
 .color-settings summary{cursor:pointer;font-weight:600}
 .color-settings fieldset{margin:8px 0;padding:6px 10px;border:1px solid #dce4de;border-radius:5px}
-.color-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px 10px}
-.color-options label{display:flex;align-items:center;gap:6px;min-height:30px}
-.color-options input{flex:0 0 34px;width:34px;height:28px;padding:2px;cursor:pointer}
+.color-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:8px 12px}
+.color-option{display:grid;grid-template-columns:34px minmax(0,92px);gap:3px 6px;align-items:center}
+.color-option span{grid-column:1/-1}
+.color-option input[type="color"]{width:34px;height:30px;padding:2px;cursor:pointer}
+.color-option input[type="text"]{width:100%;height:30px;padding:2px 6px;font:13px ui-monospace,monospace}
+.color-option input[aria-invalid="true"]{border-color:#ac3730}
+.color-help{display:block;margin:4px 0}
 .parcel-settings{margin:0 0 16px;padding:10px 14px;background:#fff;border:1px solid #becac0;border-radius:8px}
 .parcel-settings summary{cursor:pointer;font-weight:600}
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
@@ -101,6 +105,7 @@ const waterStroke = '#6eabc8';
 const parcelStroke = '#8d6958';
 const baseRoadColor = '#a4ada7';
 const layerColorDefaults = {
+  background: '#f4f5f1',
   buildings: '#76827b',
   roads: baseRoadColor,
   green: greenFill,
@@ -133,16 +138,37 @@ function applyMapColors(svg, key) {
   }
 }
 
+function normalizeHexColor(value, allowShort = false) {
+  const digits = value.trim().replace(/^#/, '').toLowerCase();
+  if (/^[0-9a-f]{6}$/.test(digits)) return '#' + digits;
+  if (allowShort && /^[0-9a-f]{3}$/.test(digits)) {
+    return '#' + Array.from(digits, digit => digit.repeat(2)).join('');
+  }
+  return null;
+}
+
 function renderColorOptions(container, entries) {
   container.replaceChildren();
   for (const [key, label, defaultColor] of entries) {
-    const option = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'color';
-    input.dataset.colorOption = key;
-    input.defaultValue = defaultColor;
-    input.value = mapColorOverrides.get(key) ?? defaultColor;
-    option.append(input, label);
+    const option = document.createElement('div');
+    option.className = 'color-option';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.dataset.colorOption = key;
+    picker.setAttribute('aria-label', label + ' 색상 선택');
+    const hex = document.createElement('input');
+    hex.type = 'text';
+    hex.dataset.hexOption = key;
+    hex.setAttribute('aria-label', label + ' HEX 색상 코드');
+    hex.autocomplete = 'off';
+    hex.spellcheck = false;
+    for (const input of [picker, hex]) {
+      input.defaultValue = defaultColor;
+      input.value = mapColorOverrides.get(key) ?? defaultColor;
+    }
+    option.append(name, picker, hex);
     container.append(option);
   }
 }
@@ -822,6 +848,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     </fieldset>
     <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
       <summary>색상 설정</summary>
+      <small class="color-help">색을 선택하거나 HEX 코드를 입력하세요. 예: #2F6F59</small>
       <fieldset>
         <legend>지도 레이어 색상</legend>
         <div class="color-options" data-layer-colors></div>
@@ -837,7 +864,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
       <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
       <rect class="map-paper" x="${-minMapHalfWidth}" y="${mapFrameTop}" width="${minMapHalfWidth * 2}" height="${mapFrameBottom - mapFrameTop}" fill="#fff"/>
-      <circle r="300" fill="#f4f5f1" stroke="#aab7ad"/>
+      <circle r="${mapRadius}" fill="${layerColorDefaults.background}" stroke="#aab7ad" data-color-fill="layer/background"/>
       <g clip-path="url(#editor-extent)">
         ${landscape}
         <g class="analysis-surface"></g>
@@ -891,27 +918,54 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const colorSettings = card.querySelector('.color-settings');
   const themeColors = colorSettings.querySelector('[data-theme-colors]');
   const themeColorOptions = themeColors.querySelector('.color-options');
-  renderColorOptions(colorSettings.querySelector('[data-layer-colors]'), Object.entries(editorLayerLabels).map(
-    ([layer, label]) => ['layer/' + layer, label, layerColorDefaults[layer]]
-  ));
+  renderColorOptions(colorSettings.querySelector('[data-layer-colors]'), [
+    ['layer/background', '지도 배경', layerColorDefaults.background],
+    ...Object.entries(editorLayerLabels).map(([layer, label]) => ['layer/' + layer, label, layerColorDefaults[layer]])
+  ]);
   colorSettings.ontoggle = () => {
     if (card.isConnected) colorSettingsOpen = colorSettings.open;
   };
 
   function changeColor(event) {
-    const {colorOption} = event.target.dataset;
-    const color = event.target.value;
-    if (!colorOption || !/^#[0-9a-f]{6}$/i.test(color) || mapColorOverrides.get(colorOption) === color) return;
-    mapColorOverrides.set(colorOption, color);
-    applyMapColors(svg, colorOption);
+    const input = event.target;
+    const {colorOption, hexOption} = input.dataset;
+    const key = colorOption ?? hexOption;
+    if (!key) return;
+
+    const committed = event.type !== 'input';
+    const color = normalizeHexColor(input.value, Boolean(hexOption && committed));
+    const picker = input.parentElement.querySelector('[data-color-option]');
+    const hex = input.parentElement.querySelector('[data-hex-option]');
+    if (!color) {
+      if (committed) hex.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    hex.removeAttribute('aria-invalid');
+    picker.value = color;
+    if (!hexOption || committed) hex.value = color;
+    if (mapColorOverrides.get(key) === color) return;
+    mapColorOverrides.set(key, color);
+    applyMapColors(svg, key);
     update();
   }
 
   colorSettings.addEventListener('input', changeColor);
   colorSettings.addEventListener('change', changeColor);
+  colorSettings.addEventListener('focusout', event => {
+    if (event.target.hasAttribute('data-hex-option')) changeColor(event);
+  });
+  colorSettings.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.target.hasAttribute('data-hex-option')) {
+      event.preventDefault();
+      event.target.blur();
+    }
+  });
   colorSettings.querySelector('[data-reset-colors]').onclick = () => {
     mapColorOverrides.clear();
-    for (const input of colorSettings.querySelectorAll('[data-color-option]')) input.value = input.defaultValue;
+    for (const input of colorSettings.querySelectorAll('[data-color-option], [data-hex-option]')) {
+      input.value = input.defaultValue;
+      input.removeAttribute('aria-invalid');
+    }
     applyMapColors(svg);
     update();
   };
