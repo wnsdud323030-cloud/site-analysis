@@ -73,6 +73,10 @@
 .site-overview dt{font-size:13px;color:#445e51}
 .site-overview dd{margin:2px 0 0;font-weight:600;font-variant-numeric:tabular-nums}
 .site-overview small{display:block;margin-top:10px}
+.site-ratios-auto{margin-top:10px;padding:8px 10px;border-left:2px solid #9ab8a9}
+.site-ratios-auto strong{display:block;font-size:14px}
+.site-ratios-auto p{margin:3px 0;font-size:14px}
+.site-ratios-auto small{margin-top:4px}
 .site-ratios{margin-top:8px;font-size:14px}
 .site-ratios summary{cursor:pointer;font-weight:600}
 .site-ratios form{align-items:end;flex-wrap:wrap;margin-top:8px}
@@ -104,6 +108,15 @@
         <div><dt>건폐율 상한</dt><dd data-overview="coverage"></dd></div>
         <div><dt>용적률 상한</dt><dd data-overview="floorRatio"></dd></div>
       </dl>
+      <div class="site-ratios-auto" data-overview-auto hidden>
+        <strong>용도지역별 조례 기본 기준</strong>
+        <p data-overview-auto-values aria-live="polite"></p>
+        <small data-overview-auto-conditions></small>
+        <small>지구단위계획이나 건축물 용도에 따라 실제 적용 기준이 달라질 수 있어요.
+          <a href="https://www.law.go.kr/ordinInfoP.do?ordinId=2123044" target="_blank" rel="noopener">창원시 도시계획 조례 제58·60조 및 별표 27·28</a>
+          (2026. 2. 13. 시행)
+        </small>
+      </div>
       <details class="site-ratios">
         <summary>건폐율·용적률 기준 입력</summary>
         <small><a href="https://www.eum.go.kr/web/ar/lu/luLandDet.jsp" target="_blank" rel="noopener">토지이음에서 확인</a>한 상한을 %로 입력하세요. 입력값은 이 브라우저에 주소별로 저장됩니다.</small>
@@ -152,7 +165,44 @@ let overviewRevision = 0;
 const siteRatioForm = siteOverview.querySelector('.site-ratios-form');
 const siteRatioInputs = Array.from(siteRatioForm.querySelectorAll('input'));
 const siteRatioFeedback = siteOverview.querySelector('.site-ratios-feedback');
+const autoRatiosPanel = siteOverview.querySelector('[data-overview-auto]');
+const autoRatiosValues = autoRatiosPanel.querySelector('[data-overview-auto-values]');
+const autoRatiosConditions = autoRatiosPanel.querySelector('[data-overview-auto-conditions]');
+// Changwon Ordinance No. 2296, schedules 27 and 28, effective 2026-02-13.
+const changwonUrbanRatios = {
+ UQA111: ['제1종전용주거지역', 50, 100],
+ UQA112: ['제2종전용주거지역', 50, 150],
+ UQA121: ['제1종일반주거지역', 60, 200],
+ UQA122: ['제2종일반주거지역', 60, 220],
+ UQA123: ['제3종일반주거지역', 50, 250],
+ UQA130: ['준주거지역', 70, 400, '창원신도시구역의 건폐율 기준은 60%입니다.'],
+ UQA210: ['중심상업지역', 80, 1000, '창원신도시구역의 건폐율 기준은 60%입니다.'],
+ UQA220: ['일반상업지역', 80, 1000, '창원신도시구역 건폐율 60%, 마금산 온천 관광단지 연접지역 건폐율 40%·용적률 210%. 별표 28에서 정한 주택사업·건축허가 대상은 용적률 600%가 적용됩니다.'],
+ UQA230: ['근린상업지역', 70, 700, '창원신도시구역 건폐율 60%. 별표 28에서 정한 주택사업·건축허가 대상은 용적률 500%가 적용됩니다.'],
+ UQA240: ['유통상업지역', 80, 700, '창원신도시구역의 건폐율 기준은 60%입니다.'],
+ UQA310: ['전용공업지역', 70, 300],
+ UQA320: ['일반공업지역', 70, 350],
+ UQA330: ['준공업지역', 70, 400, '읍·면지역의 용적률 기준은 200%입니다.'],
+ UQA410: ['보전녹지지역', 20, 80],
+ UQA420: ['생산녹지지역', 20, 100],
+ UQA430: ['자연녹지지역', 20, 100]
+};
 const sessionSiteRatios = new Map();
+
+function ordinanceRatios(address, centerZones, centerZoneCodes) {
+ if (!/(^|\s)창원시(\s|$)/.test(address) || centerZones.length !== 1 || centerZoneCodes.length !== 1) return null;
+ const [code] = centerZoneCodes;
+ return Object.hasOwn(changwonUrbanRatios, code) ? changwonUrbanRatios[code] : null;
+}
+
+function showOrdinanceRatios(ratios) {
+ autoRatiosPanel.hidden = !ratios;
+ if (!ratios) return;
+ const [name, coverage, floorRatio, conditions] = ratios;
+ autoRatiosValues.textContent = name + ' · 건폐율 ' + coverage + '% · 용적률 ' + floorRatio.toLocaleString('ko-KR') + '%';
+ autoRatiosConditions.textContent = conditions ?? '';
+ autoRatiosConditions.hidden = !conditions;
+}
 let activeSiteRatioAddress;
 
 function readSiteRatios(address) {
@@ -686,6 +736,7 @@ async function zoningSurface(origin, radius) {
     throw Error('용도지역 데이터를 불러오지 못했습니다. 잠시 후 다시 분석해 주세요.');
   }
   const groups = new Map();
+  const centerZoneCodes = new Set();
   for (const feature of result.features) {
     const zone = feature?.properties?.zone;
     if (!Object.hasOwn(zoningBands, zone)) continue;
@@ -693,6 +744,9 @@ async function zoningSurface(origin, radius) {
       .map(polygon => polygon.map(ring => ring.map(point => local(point, origin).map(value => value * mapRadius / radius))))
       .filter(polygon => polygon.some(ring => crosses(ring, true)));
     if (rings.length) groups.set(zone, (groups.get(zone) ?? []).concat(rings));
+    if (rings.some(polygon => containsMapPoint(polygon, [0, 0]))) {
+      centerZoneCodes.add(feature.properties.zoneCode ?? null);
+    }
   }
   const entries = Object.entries(zoningBands).filter(([zone]) => groups.has(zone));
   const markup = entries.map(([zone, [label, fill]]) =>
@@ -702,6 +756,7 @@ async function zoningSurface(origin, radius) {
     bands: entries.map(([,band]) => band),
     centerZones: entries.filter(([zone]) => groups.get(zone).some(polygon => containsMapPoint(polygon, [0, 0])))
       .map(([, [label]]) => label),
+    centerZoneCodes: [...centerZoneCodes],
     source: '국토교통부 용도지역 · 브이월드',
     caption: entries.length
       ? '공개된 용도지역 경계를 색으로 표시합니다. 도면 분석용 참고 자료입니다.'
@@ -2053,6 +2108,7 @@ function renderSiteOverview(address, origin, radius, parcelData, buildingCount, 
  const number = value => value.toLocaleString('ko-KR');
  overviewFields.address.textContent = address;
  if (activeSiteRatioAddress !== address) {
+  showOrdinanceRatios(null);
   activeSiteRatioAddress = address;
   displaySiteRatios(readSiteRatios(address));
   siteRatioFeedback.textContent = '';
@@ -2073,10 +2129,15 @@ function renderSiteOverview(address, origin, radius, parcelData, buildingCount, 
  overviewFields.note.textContent = note.join(' ');
  overviewFields.zoning.textContent = parcelEndpoint ? '확인 중…' : '조회 불가';
  siteOverview.hidden = false;
- if (parcelEndpoint) analysisSurface('zoning', origin, radius).then(({centerZones}) => {
-  if (revision === overviewRevision) overviewFields.zoning.textContent = centerZones.join(' · ') || '중심점 자료 없음';
+ if (parcelEndpoint) analysisSurface('zoning', origin, radius).then(({centerZones, centerZoneCodes}) => {
+  if (revision !== overviewRevision) return;
+  const ratios = ordinanceRatios(address, centerZones, centerZoneCodes);
+  overviewFields.zoning.textContent = ratios?.[0] ?? (centerZones.join(' · ') || '중심점 자료 없음');
+  showOrdinanceRatios(ratios);
  }).catch(() => {
-  if (revision === overviewRevision) overviewFields.zoning.textContent = '조회 불가';
+  if (revision !== overviewRevision) return;
+  overviewFields.zoning.textContent = '조회 불가';
+  showOrdinanceRatios(null);
  });
 }
 
