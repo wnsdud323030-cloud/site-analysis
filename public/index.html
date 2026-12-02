@@ -84,6 +84,7 @@
 <footer>
   <div>중심점은 검색한 주소의 위치입니다.</div>
   <div>주소 검색 · Esri</div>
+  <div>위성·항공 영상 · <a href="https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer">Esri World Imagery</a> · Vantor, Earthstar Geographics 및 GIS User Community</div>
   <div>도로·녹지·수공간 · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors (ODbL)</a></div>
   <div>건물 · <a href="https://www.arcgis.com/home/item.html?id=b2c7a37bac8d4e40a85435b3f3d96d05">행정안전부 주소기반산업지원서비스 / Esri Korea</a></div>
   <div>필지 · <a href="https://www.data.go.kr/data/15123899/openapi.do">국토교통부 연속지적도</a> · 브이월드 (참고용)</div>
@@ -242,7 +243,8 @@ const analysisLabels = {
   zoning: '용도지역',
   contours: '등고선',
   sunlight: '일조',
-  nature: '자연환경'
+  nature: '자연환경',
+  satellite: '위성사진'
 };
 let selectedAnalysis = 'base';
 let showAxonometric = false;
@@ -259,7 +261,8 @@ const analysisContext = {
   zoning:     { buildings:.13, roads:.32, green:.18, water:.35, parcels:.10 },
   contours:   { buildings:.12, roads:.24, green:.26, water:.36, parcels:.10 },
   sunlight:   { buildings:.50, roads:.28, green:.18, water:.32, parcels:.15 },
-  nature:     { buildings:.19, roads:.23, parcels:.12 }
+  nature:     { buildings:.19, roads:.23, parcels:.12 },
+  satellite:  { buildings:0, roads:0, parcels:0, green:0, water:0 }
 };
 
 function applyAnalysisContext(svg, mode, simplified) {
@@ -292,6 +295,7 @@ const zoningBands = {
 };
 const natureBands = [['녹지·숲', '#b2d49a'], ['수공간', '#8cc7e0'], ['개별 수목', '#367b4f']];
 const surfaceCache = new Map();
+const imageryCredit = '위성·항공 영상: Esri, Vantor, Earthstar Geographics 및 GIS User Community';
 const densityBands = [['1–5동', '#f5dfc3'], ['6–15동', '#e9b789'], ['16–30동', '#c97853'], ['31동 이상', '#8d484e']];
 
 function levelsValue(value) {
@@ -516,11 +520,17 @@ function themeLayer(mode, data, radius) {
 }
 
 
+const surfaceProviders = {
+  zoning: zoningSurface,
+  contours: contourSurface,
+  satellite: satelliteSurface
+};
+
 function analysisSurface(mode, origin, radius) {
   const key = [mode, ...origin, radius].join(':');
   if (!surfaceCache.has(key)) {
     if (surfaceCache.size >= 12) surfaceCache.delete(surfaceCache.keys().next().value);
-    const pending = (mode === 'zoning' ? zoningSurface(origin, radius) : contourSurface(origin, radius))
+    const pending = surfaceProviders[mode](origin, radius)
       .catch(error => {
         surfaceCache.delete(key);
         throw error;
@@ -528,6 +538,42 @@ function analysisSurface(mode, origin, radius) {
     surfaceCache.set(key, pending);
   }
   return surfaceCache.get(key);
+}
+
+function satelliteExtent([lon, lat], radius) {
+  const radians = Math.PI / 180;
+  const latitude = lat * radians;
+  const earthRadius = 6378137;
+  const x = earthRadius * lon * radians;
+  const y = earthRadius * Math.asinh(Math.tan(latitude));
+  const distance = radius * earthRadius * radians / (111320 * Math.cos(latitude));
+  return [x - distance, y - distance, x + distance, y + distance];
+}
+
+async function satelliteSurface(origin, radius) {
+  const url = new URL('https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/export');
+  url.search = new URLSearchParams({
+    bbox: satelliteExtent(origin, radius).join(','),
+    bboxSR:'3857', imageSR:'3857', size:'960,960', format:'jpg', f:'image'
+  });
+  try {
+    const image = await (await response(url, 18000)).blob();
+    if (!/^image\/(jpeg|png)$/.test(image.type) || !image.size) throw Error();
+    const imageUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(image);
+    });
+    return {
+      markup: '<image class="satellite-imagery" x="' + -mapRadius + '" y="' + -mapRadius + '" width="' +
+        (mapRadius * 2) + '" height="' + (mapRadius * 2) + '" preserveAspectRatio="none" href="' + imageUrl + '"/>',
+      bands: [],
+      caption: imageryCredit + ' · 촬영 시기와 해상도는 지역마다 다릅니다.'
+    };
+  } catch {
+    throw Error('위성사진을 불러오지 못했습니다. 잠시 후 다시 선택해 주세요.');
+  }
 }
 
 async function zoningSurface(origin, radius) {
@@ -1010,7 +1056,7 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
   base.setAttribute('fill', '#bcc4c6');
 
   target.replaceChildren(base, ground);
-  if (buildingLayer.getAttribute('display') === 'none') return;
+  if (buildingLayer.getAttribute('display') === 'none' || buildingLayer.getAttribute('opacity') === '0') return;
   const colors = new Map();
   for (const path of buildingLayer.querySelectorAll('g[fill] > path')) {
     colors.set(path.getAttribute('d'), path.parentElement.getAttribute('fill'));
@@ -1468,7 +1514,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     contextOption.hidden = mode === 'base';
     dateInput.parentElement.hidden = mode !== 'sunlight';
     applyAnalysisContext(svg, mode, simplifyAnalysisContext);
-    loadingSurface = mode === 'zoning' || mode === 'contours';
+    loadingSurface = Object.hasOwn(surfaceProviders, mode);
     description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
     if (mode === 'sunlight') {
       const result = sunlightSurface(analysisData, radius, sunlightDate);
@@ -1597,7 +1643,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     }
     explodedSvg.removeAttribute('hidden');
     stackStatus.textContent = '분해도를 만드는 중입니다…';
-    const results = new Map(await Promise.all(modes.filter(mode => mode === 'zoning' || mode === 'contours').map(async mode => {
+    const results = new Map(await Promise.all(modes.filter(mode => Object.hasOwn(surfaceProviders, mode)).map(async mode => {
       try { return [mode, await analysisSurface(mode, analysisData.origin, radius)]; }
       catch { return [mode, {unavailable: true}]; }
     })));
@@ -1780,6 +1826,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
       if (useOfficialBuildings && explodedLayers.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
       if (parcels.credit && explodedLayers.includes('parcels')) credits.push(parcels.credit);
+      if (copy.querySelector('.satellite-imagery')) credits.push(imageryCredit);
       const exportHeight = height + 14 + credits.length * 14;
       copy.removeAttribute('class');
       copy.setAttribute('viewBox', [x, y, width, exportHeight].join(' '));
@@ -1802,6 +1849,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
     if (useOfficialBuildings && editorVisibility.buildings) credits.push(officialBuildingCredit);
     if (parcels.credit && parcelToggle.checked) credits.push(parcels.credit);
+    if (copy.querySelector('.satellite-imagery')) credits.push(imageryCredit);
 
     const {x: frameLeft, width} = svg.viewBox.baseVal;
     const height = 690 + (credits.length - 1) * 14;
