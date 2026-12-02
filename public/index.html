@@ -772,7 +772,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <g fill="#214e40" font-family="sans-serif">
         <text x="290" y="-296" font-size="16">↑ N</text>
         <g class="analysis-legend" transform="translate(${legendLeft} -312)"></g>
-        ${scaleBar(radius, 305, 322, '#214e40')}
+        ${scaleBar(radius, 305, mapRadius, '#214e40')}
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
       </g>
     </svg>
