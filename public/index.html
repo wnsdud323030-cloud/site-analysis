@@ -139,6 +139,7 @@ const layerColorDefaults = {
   boundary: '#c54732',
   center: '#214e40'
 };
+const mapMarkDefaults = {north:'#214e40', scale:'#214e40'};
 const mapColorOverrides = new Map();
 const originalMapColors = new WeakMap();
 
@@ -209,7 +210,8 @@ function polygonLayer(polygons, className, fill, stroke, strokeWidth, colorKey, 
   return '<g class="' + className + '"' + colorAttributes(colorKey, paint) + ' fill="' + fill + '" fill-rule="evenodd" stroke="' + stroke + '" stroke-width="' + strokeWidth + '" stroke-linejoin="round">' + paths + '</g>';
 }
 
-function scaleBar(radius, right, y, color, textScale = 1) {
+function scaleBar(radius, right, y, textScale = 1) {
+  const color = mapColorOverrides.get('mark/scale') ?? mapMarkDefaults.scale;
   const target = radius / 3;
   const magnitude = 10 ** Math.floor(Math.log10(target));
   const distance = [5, 2, 1].find(value => value * magnitude <= target) * magnitude;
@@ -906,8 +908,9 @@ function mapCamera({rotation, tilt}) {
 
 function northArrowMarkup(camera) {
   const angle = camera ? Math.atan2(camera.sine, camera.cosine * camera.depth) * 180 / Math.PI : 0;
+  const color = mapColorOverrides.get('mark/north') ?? mapMarkDefaults.north;
   return '<g transform="translate(-24 -6) rotate(' + angle + ')">' +
-    '<path d="M0 7V-7M-4 -3L0 -7L4 -3" stroke="currentColor" stroke-width="1.2" fill="none"/>' +
+    '<path d="M0 7V-7M-4 -3L0 -7L4 -3" stroke="' + color + '" stroke-width="1.2" fill="none"/>' +
     '</g><text x="0" y="0" text-anchor="end" font-size="16">N</text>';
 }
 const axonometricClipSides = 64;
@@ -1148,6 +1151,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <legend>지도 레이어 색상</legend>
         <div class="color-options" data-layer-colors></div>
       </fieldset>
+      <fieldset>
+        <legend>지도 기호 색상</legend>
+        <div class="color-options" data-mark-colors></div>
+      </fieldset>
       <fieldset data-theme-colors hidden>
         <legend>분석 범례 색상</legend>
         <div class="color-options"></div>
@@ -1221,7 +1228,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <g fill="#214e40" font-family="sans-serif">
         <g class="map-north" color="#214e40" aria-label="북쪽"></g>
         <g class="analysis-legend"></g>
-        <g class="map-scale-position">${scaleBar(radius, 0, 0, '#214e40')}</g>
+        <g class="map-scale-position">${scaleBar(radius, 0, 0)}</g>
         <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
       </g>
     </svg>
@@ -1371,6 +1378,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   renderColorOptions(colorSettings.querySelector('[data-layer-colors]'), [
     ['layer/background', '지도 배경', layerColorDefaults.background],
     ...Object.entries(editorLayerLabels).map(([layer, label]) => ['layer/' + layer, label, layerColorDefaults[layer]])
+  ]);
+  renderColorOptions(colorSettings.querySelector('[data-mark-colors]'), [
+    ['mark/north', '북쪽 화살표', mapMarkDefaults.north],
+    ['mark/scale', '스케일바 선', mapMarkDefaults.scale]
   ]);
   colorSettings.ontoggle = () => {
     if (card.isConnected) colorSettingsOpen = colorSettings.open;
@@ -1611,7 +1622,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     const compass = '<g class="stack-north" transform="translate(' + right + ' ' + (top + mapFrameInset + 13 * markScale) +
       ') scale(' + markScale + ')" fill="#214e40" color="#214e40" font-family="sans-serif">' + northArrowMarkup(camera) + '</g>';
     const scale = '<g fill="#214e40" font-family="sans-serif">' +
-      scaleBar(radius, right, bottom - mapFrameInset - 4 * markScale, '#214e40', markScale) + '</g>';
+      scaleBar(radius, right, bottom - mapFrameInset - 4 * markScale, markScale) + '</g>';
     explodedSvg.setAttribute('viewBox', [left, top, width, height].join(' '));
     explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
       frame + guide + compass + planes.map(plane => explodedLayerMarkup(
@@ -1667,7 +1678,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         ') scale(' + markScale + ')');
       north.innerHTML = northArrowMarkup(camera);
       scalePosition.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameBottom - mapFrameInset - 4 * markScale) + ')');
-      scalePosition.innerHTML = scaleBar(radius, 0, 0, '#214e40', markScale);
+      scalePosition.innerHTML = scaleBar(radius, 0, 0, markScale);
       applyDiagramTypography(north);
       applyDiagramTypography(scalePosition);
       svg.setAttribute('viewBox', -halfWidth + ' ' + mapFrameTop + ' ' + width + ' ' + (mapFrameBottom - mapFrameTop));
