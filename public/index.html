@@ -1207,7 +1207,7 @@ const annotationSymbolPaths = {
 function annotationPreview(kind) {
   const shape = kind === 'text' ? '<text x="0" y="16" font-size="17" font-weight="650" text-anchor="middle" fill="currentColor" stroke="none">가</text>'
     : '<path d="' + (kind === 'arrow' ? 'M-10 10H9M4 5L9 10L4 15' : annotationSymbolPaths[kind]) + '"/>';
-  return '<svg viewBox="-14 -4 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + shape + '</svg>';
+  return '<svg viewBox="-14 -4 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><g>' + shape + '</g></svg>';
 }
 
 function drawMapAnnotations(layer, items, scale, camera, selected, interactive = false) {
@@ -1220,7 +1220,7 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
     return element;
   };
   layer.replaceChildren();
-  for (const {id, kind, position, end, color, size, text} of items) {
+  for (const {id, kind, position, end, color, size, text, rotation = 0} of items) {
     const [x, y] = project(position);
     const group = make('g', {'data-annotation':id});
     if (id === selected) group.setAttribute('data-selected-annotation', '');
@@ -1240,10 +1240,11 @@ function drawMapAnnotations(layer, items, scale, camera, selected, interactive =
       );
     } else if (kind === 'text') {
       const label = make('text', {x, y, fill:color, 'font-size':size, 'font-family':'sans-serif', 'font-weight':'600', 'dominant-baseline':'middle', 'stroke':'#fff', 'stroke-width':'2', 'stroke-linejoin':'round', 'paint-order':'stroke'});
+      if (rotation) label.setAttribute('transform', 'rotate(' + rotation + ' ' + x + ' ' + y + ')');
       label.textContent = text;
       group.append(label);
     } else {
-      group.setAttribute('transform', 'translate(' + x + ' ' + y + ') scale(' + size / 22 + ') translate(0 -10)');
+      group.setAttribute('transform', 'translate(' + x + ' ' + y + ') rotate(' + rotation + ') scale(' + size / 22 + ') translate(0 -10)');
       if (interactive) group.append(make('rect', {
         x:-14, y:-4, width:28, height:28, fill:'transparent', 'data-annotation-hit':''
       }));
@@ -1260,10 +1261,10 @@ function setupMapAnnotations(card, svg, scale, state) {
   const layer = svg.querySelector('.map-annotations');
   const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['list', 'text', 'text-label', 'color', 'size', 'add', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'rotation', 'rotation-label', 'add', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
-  const {list, text, color, size, add, remove, cancel, status} = elements;
+  const {list, text, color, size, rotation, add, remove, cancel, status} = elements;
   let kind = state.items.find(item => item.id === state.selected)?.kind ?? 'arrow';
   let drag = null;
   let editable = false;
@@ -1284,11 +1285,21 @@ function setupMapAnnotations(card, svg, scale, state) {
     cancel.hidden = !next;
     svg.classList.toggle('is-annotating', Boolean(next));
   };
+  const readRotation = () => kind !== 'arrow' && rotation.validity.valid && Number.isFinite(rotation.valueAsNumber)
+    ? rotation.valueAsNumber : 0;
+  const updatePreviews = () => {
+    for (const button of palette) {
+      const active = button.dataset.annotationKind === kind;
+      button.setAttribute('aria-pressed', active);
+      button.querySelector('svg g').setAttribute('transform', 'rotate(' + (active ? readRotation() : 0) + ' 0 10)');
+    }
+  };
   const updateControls = () => {
     const item = selected();
     elements['text-label'].hidden = kind !== 'text';
     remove.disabled = !item;
-    for (const button of palette) button.setAttribute('aria-pressed', button.dataset.annotationKind === kind);
+    elements['rotation-label'].hidden = kind === 'arrow';
+    updatePreviews();
     redraw();
   };
   const select = item => {
@@ -1298,6 +1309,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       kind = item.kind;
       color.value = item.color;
       size.value = item.size;
+      rotation.value = item.rotation ?? 0;
       text.value = item.text ?? '';
     }
     setAction(null);
@@ -1328,6 +1340,13 @@ function setupMapAnnotations(card, svg, scale, state) {
     redraw();
   };
   color.oninput = size.oninput = text.oninput = edit;
+  rotation.oninput = () => {
+    updatePreviews();
+    const item = selected();
+    if (!item || !rotation.validity.valid || !Number.isFinite(rotation.valueAsNumber)) return;
+    item.rotation = readRotation();
+    redraw();
+  };
   add.onclick = () => {
     if (kind === 'text' && !text.value.trim()) {
       status.textContent = '지도에 넣을 글을 입력하세요.';
@@ -1448,7 +1467,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       camera = viewCamera;
       controls.disabled = !canEdit;
       hint.textContent = canEdit
-        ? '기호를 골라 배치하고, 지도에서 바로 끌어 옮기세요. 선택한 기호는 방향키로도 이동할 수 있습니다.'
+        ? '기호를 고르고 회전 각도를 입력한 뒤 지도에 배치하세요. 배치한 기호는 끌어서 옮길 수 있습니다.'
         : '기호를 추가하거나 수정하려면 2D 보기로 전환하고 경계 그리기를 마치세요.';
       if (!canEdit) setAction(null);
       redraw();
@@ -1470,6 +1489,7 @@ function setupMapAnnotations(card, svg, scale, state) {
         if (Math.hypot(x - arrowStart[0] * scale, y - arrowStart[1] * scale) < 4) return;
       }
       if (!size.reportValidity() || !Number.isFinite(size.valueAsNumber)) return;
+      if (kind !== 'arrow' && !rotation.reportValidity()) return;
       if (kind === 'text' && !text.value.trim()) {
         status.textContent = '지도에 넣을 글을 입력하세요.';
         text.focus();
@@ -1477,7 +1497,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       }
       const item = {
         id: state.nextId++, kind: kind, position: arrowStart ?? position,
-        end: arrowStart ? position : null, color: color.value, size: size.valueAsNumber,
+        end: arrowStart ? position : null, color: color.value, size: size.valueAsNumber, rotation: readRotation(),
         text: kind === 'text' ? text.value.trim() : ''
       };
       state.items.push(item);
@@ -1589,6 +1609,9 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
           <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
           <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
           <label>크기 <input type="number" min="8" max="72" step="1" value="20" data-annotation-size></label>
+          <label data-annotation-rotation-label hidden>회전 (°)
+            <input type="number" min="-360" max="360" step="1" value="0" data-annotation-rotation required>
+          </label>
           <button type="button" data-annotation-remove disabled>삭제</button>
         </div>
       </fieldset>
