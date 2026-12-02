@@ -133,7 +133,9 @@ const roadBands = [
   ['간선도로', '#1c6388', 4.1], ['연결도로', '#3886a9', 3], ['생활도로', '#66a1b6', 2], ['보행로·기타', '#9cbfc5', 1.4]
 ];
 const transitBands = [['버스', '#c25735'], ['철도·도시철도', '#276d97']];
-const facilityBands = [['교육·돌봄', '#854d9a'], ['의료', '#a43554'], ['공공·문화', '#2e6d97'], ['생활·상업', '#875520']];
+const facilityBands = [
+  ['교육·돌봄', '#f4d679'], ['의료', '#ec9cb5'], ['공공·문화', '#accb9e'], ['생활·상업', '#a8bfdc'], ['기타 건물', '#e4e6e0']
+];
 const treeBands = [['등록 수목', '#468050']];
 const densityBands = [['1–5동', '#f5dfc3'], ['6–15동', '#e9b789'], ['16–30동', '#c97853'], ['31동 이상', '#8d484e']];
 
@@ -158,6 +160,29 @@ function representativePoint(ring) {
     maxY = Math.max(maxY, y);
   }
   return [(minX + maxX) / 2, (minY + maxY) / 2];
+}
+
+function containsMapPoint(rings, [x, y]) {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 1; i < ring.length; i++) {
+      const [ax, ay] = ring[i - 1], [bx, by] = ring[i];
+      if ((ay > y) !== (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function facilityBandForFootprint(feature, facilityPoints) {
+  if (feature.facility !== null) return feature.facility;
+
+  let band = null;
+  for (const {p, band: pointBand} of facilityPoints) {
+    if (!containsMapPoint(feature.rings, p)) continue;
+    if (band !== null && band !== pointBand) return null;
+    band = pointBand;
+  }
+  return band;
 }
 
 function createDensity(features, radius) {
@@ -200,7 +225,8 @@ function themeLayer(mode, data, radius) {
   const roadShapes = roads.map(({r, p}) => {
     const band = mode === 'roads' ? roadBands[roadBand(r)] : null;
     const wide = major.has(r.replace(/_link$/, ''));
-    const color = band?.[1] ?? (wide ? '#a4ada7' : '#c8ceca');
+    const muted = mode === 'facilities';
+    const color = band?.[1] ?? (muted ? (wide ? '#faf9f5' : '#e7eae2') : wide ? '#a4ada7' : '#c8ceca');
     const width = band?.[2] ?? (wide ? 5 : 1.7);
     return '<path d="' + pathData(p) + '" stroke="' + color + '" stroke-width="' + width + '"/>';
   }).join('');
@@ -226,6 +252,23 @@ function themeLayer(mode, data, radius) {
     layer.bands = roadBands;
     layer.layerName = 'roads';
     layer.description = 'OpenStreetMap 도로 유형에 따라 ' + roads.length.toLocaleString('ko-KR') + '개 구간을 나눴습니다.';
+  } else if (mode === 'facilities') {
+    const facilityPoints = places.filter(place => place.group === 'facilities');
+    const groups = facilityBands.map(() => []);
+    let colored = 0;
+    for (const feature of buildings) {
+      const band = facilityBandForFootprint(feature, facilityPoints);
+      groups[band ?? 4].push(feature.rings);
+      if (band !== null) colored++;
+    }
+    layer.bands = facilityBands;
+    layer.layerName = 'buildings';
+    layer.buildings = groups.map((rings, index) => {
+      const [, fill] = facilityBands[index];
+      return polygonLayer(rings, 'facility-building-band', fill, index === 4 ? '#c8cbc3' : '#fffefa', index === 4 ? '.25' : '.5');
+    }).join('');
+    layer.description = '시설 용도가 확인된 건물 ' + colored.toLocaleString('ko-KR') + '동. ' +
+      '건물 용도 자료와 건물 안에 등록된 시설 위치를 사용합니다.';
   } else if (mode === 'density') {
     const density = createDensity(buildings, radius);
     layer.bands = densityBands;
@@ -234,7 +277,7 @@ function themeLayer(mode, data, radius) {
     layer.description = '100m 격자마다 대표 위치가 들어가는 건물 수를 표시합니다. 값이 있는 격자 ' +
       density.total.toLocaleString('ko-KR') + '개.';
   } else if (mode !== 'base') {
-    layer.bands = {transit: transitBands, facilities: facilityBands, trees: treeBands}[mode];
+    layer.bands = mode === 'transit' ? transitBands : treeBands;
     const points = places.filter(place => place.group === mode);
     layer.points = points.map(({p: [x, y], band}) =>
       '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="' + (mode === 'trees' ? '2' : '3.6') +
@@ -508,16 +551,16 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
   const [x, y] = local(point, origin);
   return [x * unitsPerMetre, y * unitsPerMetre];
  };
- const projected = ways.map(([b, r, geo, levels = null]) => ({
-  b, r, p: geo.map(projectPoint), levels
+ const projected = ways.map(([b, r, geo, levels = null, facility = null]) => ({
+  b, r, p: geo.map(projectPoint), levels, facility
  }));
  const roads = projected.filter(({r, p}) => r && p.length > 1 && crosses(p, false));
  const singleBuildings = projected.filter(({b, p}) => b && b !== 'no' && p.length > 3 &&
-  p[0][0] === p.at(-1)[0] && p[0][1] === p.at(-1)[1] && crosses(p, true)).map(({p, levels}) => ({rings: [p], levels}));
+  p[0][0] === p.at(-1)[0] && p[0][1] === p.at(-1)[1] && crosses(p, true)).map(({p, levels, facility}) => ({rings: [p], levels, facility}));
  const projectPolygons = polygons => polygons.map(rings => rings.map(ring => ring.map(projectPoint)))
   .filter(rings => rings.some(ring => crosses(ring, true)));
- const projectBuildings = features => features.map(({rings, levels}) => ({
-  rings: rings.map(ring => ring.map(projectPoint)), levels
+ const projectBuildings = features => features.map(({rings, levels, facility}) => ({
+  rings: rings.map(ring => ring.map(projectPoint)), levels, facility
  })).filter(({rings}) => rings.some(ring => crosses(ring, true)));
  const officialInRadius = projectBuildings(officialBuildings ?? []);
  const useOfficialBuildings = officialInRadius.length > 0;
@@ -654,6 +697,31 @@ function classifyPlaces(tags) {
  return categories;
 }
 
+function facilityBandFromTags(tags) {
+ const category = classifyPlaces(tags).find(([group]) => group === 'facilities');
+ if (category) return category[1];
+ const use = tags.get('building:use') || tags.get('building');
+ if (educationPlaces.has(use)) return 0;
+ if (medicalPlaces.has(use)) return 1;
+ if (civicPlaces.has(use) || use === 'public' || use === 'civic') return 2;
+ return retailPlaces.has(use) || use === 'retail' ? 3 : null;
+}
+
+const medicalBuildingUse = new Set(['03005', '03014', '03015', '03016', '03017', '03018', '03108', '07999']);
+const educationBuildingUse = new Set(['04010', '04014', '08001', '08002', '08003', '08004', '08300', '08800']);
+const civicBuildingUse = new Set(['03007', '03021', '08005', '08400', '08603']);
+const retailBuildingUse = new Set(['02004', '03000', '03001', '03002', '03003', '03004', '03013', '03023', '04001', '04002', '04004', '04021', '06000', '06301', '06310']);
+
+function facilityBandFromOfficialCode(value) {
+ // National road-name address map building-use codes (BDTYP_CD).
+ const code = String(value ?? '').trim().padStart(5, '0');
+ if (!/^\d{5}$/.test(code)) return null;
+ if (medicalBuildingUse.has(code) || code === '07000' || /^07[13]/.test(code)) return 1;
+ if (educationBuildingUse.has(code) || /^08[12]/.test(code)) return 0;
+ if (civicBuildingUse.has(code) || /^(031|043|052|055|101)/.test(code)) return 2;
+ return retailBuildingUse.has(code) || /^06[12]/.test(code) ? 3 : null;
+}
+
 function parseFeatures(xml, extraDocuments = []) {
  const elements = name => [xml, ...extraDocuments].flatMap(doc => Array.from(doc.querySelectorAll(name)));
  const nodeElements = new Map(elements('node').map(node => [node.id, node]));
@@ -713,7 +781,7 @@ function parseFeatures(xml, extraDocuments = []) {
   const rings = [...outerRings, ...innerRings].map(coordinates);
   if (rings.some(ring => ring.some(point => !point))) continue;
   if (green) greens.push(rings);
-  if (building) buildingRelations.push({rings, levels: levelsValue(tags.get('building:levels'))});
+  if (building) buildingRelations.push({rings, levels: levelsValue(tags.get('building:levels')), facility: facilityBandFromTags(tags)});
   if (water) waterAreas.push(rings);
   if (categories.length) addPlaces(categories, representativePoint(rings[0]));
   for (const member of members) {
@@ -730,7 +798,10 @@ function parseFeatures(xml, extraDocuments = []) {
   const points = coordinates(refs);
   const complete = points.every(Boolean);
   const completeBuilding = complete ? building : '';
-  if (completeBuilding || road) ways.push([completeBuilding, road, points.filter(Boolean), levelsValue(tags.get('building:levels'))]);
+  if (completeBuilding || road) {
+   ways.push([completeBuilding, road, points.filter(Boolean), levelsValue(tags.get('building:levels')),
+    completeBuilding ? facilityBandFromTags(tags) : null]);
+  }
   if (complete && isClosedRing(refs)) {
    const categories = classifyPlaces(tags);
    if (categories.length) addPlaces(categories, representativePoint(points));
@@ -794,7 +865,7 @@ async function readOfficialBuildings([lon, lat], radius) {
   spatialRel: 'esriSpatialRelIntersects',
   inSR: '4326',
   outSR: '4326',
-  outFields: 'objectid,GRO_FLO_CO',
+  outFields: 'objectid,GRO_FLO_CO,BDTYP_CD',
   returnGeometry: 'true',
   geometryPrecision: '7',
   orderByFields: 'objectid',
@@ -810,7 +881,11 @@ async function readOfficialBuildings([lon, lat], radius) {
   for (const {geometry, attributes} of page.features) {
    const rings = geometry?.rings?.filter(ring => ring.length > 3 && ring.every(point =>
     Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1])));
-   if (rings?.length) footprints.push({rings, levels: levelsValue(attributes?.gro_flo_co ?? attributes?.GRO_FLO_CO)});
+   if (rings?.length) footprints.push({
+    rings,
+    levels: levelsValue(attributes?.gro_flo_co ?? attributes?.GRO_FLO_CO),
+    facility: facilityBandFromOfficialCode(attributes?.bdtyp_cd ?? attributes?.BDTYP_CD)
+   });
   }
   more = page.exceededTransferLimit === true;
   if (more && !page.features.length) throw Error('전국 건물 도형의 나머지 페이지를 읽지 못했습니다.');
