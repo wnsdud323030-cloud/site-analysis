@@ -26,6 +26,10 @@
 .editor-status{min-height:1.55em;margin:0 0 8px;font-size:14px}
 .editor-map{display:block;width:100%;max-width:740px;margin:auto;border:1px solid #becac0;border-radius:6px}
 .editor-map.is-drawing{cursor:crosshair}
+.map-view-controls{display:inline-flex;gap:4px}
+.map-view-controls button[aria-pressed="true"]{background:#214e40;color:white}
+.axonometric-note{display:block;margin:4px 0 8px}
+.axonometric-note[hidden]{display:none}
 .editor details{margin-top:12px;font-size:14px}
 .color-settings{margin:8px 0 12px;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
 .color-settings summary{cursor:pointer;font-weight:600}
@@ -177,10 +181,10 @@ const pathData = coordinates => coordinates
   .map(([x, y], index) => (index === 0 ? 'M' : 'L') + x.toFixed(2) + ' ' + y.toFixed(2))
   .join(' ');
 
+const footprintPath = rings => rings.map(ring => pathData(ring) + ' Z').join(' ');
+
 function polygonLayer(polygons, className, fill, stroke, strokeWidth, colorKey, paint) {
-  const paths = polygons.map(rings =>
-    '<path d="' + rings.map(ring => pathData(ring) + ' Z').join(' ') + '"/>'
-  ).join('');
+  const paths = polygons.map(rings => '<path d="' + footprintPath(rings) + '"/>').join('');
   return '<g class="' + className + '"' + colorAttributes(colorKey, paint) + ' fill="' + fill + '" fill-rule="evenodd" stroke="' + stroke + '" stroke-width="' + strokeWidth + '" stroke-linejoin="round">' + paths + '</g>';
 }
 
@@ -216,6 +220,7 @@ const analysisLabels = {
   sunlight: '일조'
 };
 let selectedAnalysis = 'base';
+let showAxonometric = false;
 let simplifyAnalysisContext = true;
 let colorSettingsOpen = false;
 
@@ -821,6 +826,121 @@ function setEditorLayerVisibility(svg, layer, visible) {
   }
 }
 
+
+const axonometricDepth = .58;
+const axonometricClipSides = 64;
+const axonometricClipLimit = mapRadius * Math.cos(Math.PI / axonometricClipSides);
+
+function clipAxonometricRing(ring) {
+  const last = ring.at(-1);
+  let points = last && last[0] === ring[0][0] && last[1] === ring[0][1] ? ring.slice(0, -1) : ring;
+  if (points.every(([x, y]) => Math.hypot(x, y) <= axonometricClipLimit)) return points;
+  // Clip edge buildings at their footprints, so walls and roofs stop at the circular site edge.
+  for (let edge = 0; edge < axonometricClipSides && points.length; edge++) {
+    const angle = 2 * Math.PI * (edge + .5) / axonometricClipSides;
+    const nx = Math.cos(angle), ny = Math.sin(angle);
+    const next = [];
+    let from = points.at(-1);
+    let fromDistance = nx * from[0] + ny * from[1] - axonometricClipLimit;
+    for (const to of points) {
+      const toDistance = nx * to[0] + ny * to[1] - axonometricClipLimit;
+      if ((fromDistance <= 0) !== (toDistance <= 0)) {
+        const t = fromDistance / (fromDistance - toDistance);
+        next.push([from[0] + t * (to[0] - from[0]), from[1] + t * (to[1] - from[1])]);
+      }
+      if (toDistance <= 0) next.push(to);
+      from = to;
+      fromDistance = toDistance;
+    }
+    points = next;
+  }
+  return points;
+}
+
+function prepareAxonometricBuildings(buildings, unitsPerMetre) {
+  const tallest = buildings.reduce((height, building) =>
+    Math.max(height, (building.levels ?? sunlightDefaultFloors) * sunlightFloorHeight), 0);
+  const heightScale = Math.min(unitsPerMetre, tallest ? 135 / tallest : unitsPerMetre);
+  return buildings.map(({rings, levels}) => {
+    const clippedRings = rings.map(clipAxonometricRing).filter(ring => ring.length >= 3);
+    return {
+      key: footprintPath(rings), rings: clippedRings,
+      depth: clippedRings.length ? representativePoint(clippedRings[0])[1] : 0,
+      height: (levels ?? sunlightDefaultFloors) * sunlightFloorHeight * heightScale
+    };
+  }).filter(building => building.rings.length).sort((a, b) => a.depth - b.depth);
+}
+
+function darkerMapColor(color, light) {
+  return '#' + color.slice(1).match(/../g).map(channel =>
+    Math.round(parseInt(channel, 16) * light).toString(16).padStart(2, '0')).join('');
+}
+
+function axonometricBuildingMarkup(buildings, colors) {
+  const projected = ([x, y]) => [x, y * axonometricDepth];
+  return buildings.map(({key, rings, height}) => {
+    const color = colors.get(key) ?? layerColorDefaults.buildings;
+    const walls = [];
+    const sideA = darkerMapColor(color, .65), sideB = darkerMapColor(color, .80);
+    for (const ring of rings) {
+      for (let index = 0; index < ring.length; index++) {
+        const [x, y] = projected(ring[index]);
+        const [nextX, nextY] = projected(ring[(index + 1) % ring.length]);
+        if (Math.abs(nextX - x) < .02) continue;
+        const side = nextX > x ? sideA : sideB;
+        const wall = pathData([[x, y], [nextX, nextY], [nextX, nextY - height], [x, y - height]]);
+        walls.push({depth: (y + nextY) / 2, markup: '<path fill="' + side + '" d="' + wall + ' Z"/>'});
+      }
+    }
+    walls.sort((a, b) => a.depth - b.depth);
+    const roof = footprintPath(rings.map(ring => ring.map(point => {
+      const [x, y] = projected(point);
+      return [x, y - height];
+    })));
+    return '<g class="axon-building">' + walls.map(wall => wall.markup).join('') +
+      '<path class="axon-roof" fill="' + color + '" fill-rule="evenodd" d="' + roof + '"/></g>';
+  }).join('');
+}
+
+function updateAxonometricMap(target, plan, buildingLayer, buildings) {
+  const ground = plan.cloneNode(true);
+  ground.removeAttribute('display');
+  ground.removeAttribute('class');
+  ground.setAttribute('transform', 'scale(1 ' + axonometricDepth + ')');
+  ground.querySelector('.editor-buildings').remove();
+  for (const node of ground.querySelectorAll('[data-color-fill], [data-color-stroke]')) {
+    node.removeAttribute('data-color-fill');
+    node.removeAttribute('data-color-stroke');
+  }
+
+  const base = document.createElementNS(svgNamespace, 'ellipse');
+  base.setAttribute('rx', mapRadius);
+  base.setAttribute('ry', mapRadius * axonometricDepth);
+  base.setAttribute('cy', '10');
+  base.setAttribute('fill', '#bcc4c6');
+
+  target.replaceChildren(base, ground);
+  if (buildingLayer.getAttribute('display') === 'none') return;
+  const colors = new Map();
+  for (const path of buildingLayer.querySelectorAll('g[fill] > path')) {
+    colors.set(path.getAttribute('d'), path.parentElement.getAttribute('fill'));
+  }
+  const solids = document.createElementNS(svgNamespace, 'g');
+  solids.setAttribute('class', 'editor-buildings');
+  const opacity = Number(buildingLayer.getAttribute('opacity') ?? 1);
+  solids.setAttribute('opacity', Math.max(.55, opacity));
+  solids.innerHTML = axonometricBuildingMarkup(buildings, colors);
+  target.append(solids);
+
+  // Keep site markers visible above the rendered buildings.
+  const overlay = document.createElementNS(svgNamespace, 'g');
+  overlay.setAttribute('transform', 'scale(1 ' + axonometricDepth + ')');
+  for (const node of ground.querySelectorAll('[data-map-layer="center"], [data-map-layer="boundary"], .analysis-points')) {
+    overlay.append(node);
+  }
+  target.append(overlay);
+}
+
 function renderBoundaryEditor(address, analysisData, landscape, parcels, radius, state, useOfficialBuildings) {
   const card = document.createElement('article');
   card.className = 'editor';
@@ -839,7 +959,12 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         '<option value="' + value + '">' + label + '</option>').join('')}</select>
       <label class="analysis-date" hidden>분석 날짜 <input id="analysis-date" type="date" min="1900-01-01" max="2100-12-31" required></label>
       <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
+      <div class="map-view-controls" role="group" aria-label="지도 보기">
+        <button type="button" data-map-view="plan" aria-pressed="true">2D 보기</button>
+        <button type="button" data-map-view="axonometric" aria-pressed="false">3D 보기</button>
+      </div>
     </div>
+    <small class="axonometric-note" hidden>건물 높이는 층당 3m, 층수 정보가 없으면 6m로 추정합니다. 높이는 화면에 맞춰 줄어들 수 있습니다.</small>
     <p class="analysis-caption" role="status" hidden></p>
     <fieldset class="editor-layers">
       <legend>지도 레이어</legend>
@@ -864,21 +989,24 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
       <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
       <rect class="map-paper" x="${-minMapHalfWidth}" y="${mapFrameTop}" width="${minMapHalfWidth * 2}" height="${mapFrameBottom - mapFrameTop}" fill="#fff"/>
-      <circle r="${mapRadius}" fill="${layerColorDefaults.background}" stroke="#aab7ad" data-color-fill="layer/background"/>
-      <g clip-path="url(#editor-extent)">
-        ${landscape}
-        <g class="analysis-surface"></g>
-        <g class="analysis-underlay" data-map-layer="buildings"></g>
-        <g data-map-layer="roads" data-analysis-context="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
-        <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
-        <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
-        <g class="analysis-points"></g>
-        <circle data-map-layer="center" r="3.5" fill="${layerColorDefaults.center}" stroke="#fff" stroke-width="1.2" data-color-fill="layer/center"/>
-        <g data-map-layer="boundary">
-          <path class="editor-boundary" fill="none" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="2.5" stroke-linejoin="round"/>
-          <g class="editor-vertices" fill="#fff" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="1.5"></g>
+      <g class="map-plan">
+        <circle r="${mapRadius}" fill="${layerColorDefaults.background}" stroke="#aab7ad" data-color-fill="layer/background"/>
+        <g clip-path="url(#editor-extent)">
+          ${landscape}
+          <g class="analysis-surface"></g>
+          <g class="analysis-underlay" data-map-layer="buildings"></g>
+          <g data-map-layer="roads" data-analysis-context="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
+          <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
+          <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
+          <g class="analysis-points"></g>
+          <circle data-map-layer="center" r="3.5" fill="${layerColorDefaults.center}" stroke="#fff" stroke-width="1.2" data-color-fill="layer/center"/>
+          <g data-map-layer="boundary">
+            <path class="editor-boundary" fill="none" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="2.5" stroke-linejoin="round"/>
+            <g class="editor-vertices" fill="#fff" stroke="${layerColorDefaults.boundary}" data-color-stroke="layer/boundary" stroke-width="1.5"></g>
+          </g>
         </g>
       </g>
+      <g class="map-axonometric" display="none"></g>
       <g fill="#214e40" font-family="sans-serif">
         <text class="map-north" y="${mapFrameTop + mapFrameInset + 13}" font-size="16" text-anchor="end">↑ N</text>
         <g class="analysis-legend"></g>
@@ -898,6 +1026,21 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   );
   const points = state.points;
   const unitsPerMetre = mapRadius / radius;
+  const plan = svg.querySelector('.map-plan');
+  const axonometric = svg.querySelector('.map-axonometric');
+  const planButton = card.querySelector('[data-map-view="plan"]');
+  const axonometricButton = card.querySelector('[data-map-view="axonometric"]');
+  const axonometricNote = card.querySelector('.axonometric-note');
+  let axonometricBuildings;
+
+  planButton.onclick = () => {
+    showAxonometric = false;
+    update();
+  };
+  axonometricButton.onclick = () => {
+    showAxonometric = true;
+    update();
+  };
 
   const select = card.querySelector('#analysis-mode');
   const contextToggle = card.querySelector('#analysis-context');
@@ -1029,6 +1172,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   contextToggle.onchange = () => {
     simplifyAnalysisContext = contextToggle.checked;
     applyAnalysisContext(svg, select.value, simplifyAnalysisContext);
+    update();
   };
   select.onchange = updateTheme;
   dateInput.onchange = () => {
@@ -1098,6 +1242,20 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         vertices.append(dot);
       }
     }
+    const show3D = showAxonometric && !drawing;
+    plan.setAttribute('display', show3D ? 'none' : 'inline');
+    axonometric.setAttribute('display', show3D ? 'inline' : 'none');
+    svg.setAttribute('aria-label', show3D ? '3D 대지분석 지도' : '대지분석 지도');
+    planButton.setAttribute('aria-pressed', !show3D);
+    axonometricButton.setAttribute('aria-pressed', show3D);
+    axonometricButton.disabled = drawing;
+    axonometricNote.hidden = !show3D;
+    if (show3D && card.isConnected) {
+      axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
+      updateAxonometricMap(axonometric, plan, buildingLayer, axonometricBuildings);
+    } else {
+      axonometric.replaceChildren();
+    }
     svg.classList.toggle('is-drawing', drawing);
     start.disabled = drawing || closed;
     undo.disabled = !drawing || !points.length;
@@ -1111,6 +1269,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   }
 
   start.onclick = () => {
+    showAxonometric = false;
     const toggle = card.querySelector('[data-layer-toggle="boundary"]');
     toggle.checked = true;
     toggle.onchange();
@@ -1152,6 +1311,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   save.onclick = async () => {
     const copy = svg.cloneNode(true);
     copy.removeAttribute('class');
+    const savedIn3D = axonometric.getAttribute('display') !== 'none';
+    copy.querySelector(savedIn3D ? '.map-plan' : '.map-axonometric').remove();
     for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
     const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
     if (useOfficialBuildings && editorVisibility.buildings) credits.push(officialBuildingCredit);
@@ -1178,7 +1339,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     try {
       const label = selectedAnalysis === 'base' ? (state.closed && editorVisibility.boundary ? '대지경계' : '대지분석') : analysisLabels[selectedAnalysis];
       const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
-      await downloadMapSvg(copy, address + '_' + radius + 'm_' + label + dateSuffix, useOfficialBuildings);
+      const viewSuffix = savedIn3D ? '_3D' : '';
+      await downloadMapSvg(copy, address + '_' + radius + 'm_' + label + dateSuffix + viewSuffix, useOfficialBuildings);
     } catch {
       status.textContent = 'SVG 저장에 실패했습니다. 다시 시도하세요.';
     }
