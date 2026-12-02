@@ -7,10 +7,15 @@ const zoningDatasets = [
   ['LT_C_UQ114', 'conservation']
 ];
 
-function urbanZone(properties) {
+function urbanZoneCode(properties) {
   const values = Object.values(properties ?? {}).filter(value => typeof value === 'string');
-  const code = values.map(value => value.match(/UQA([1-4])\d{2}/i)?.[1]).find(Boolean);
-  if (code) return { 1: 'residential', 2: 'commercial', 3: 'industrial', 4: 'green' }[code];
+  const codes = new Set(values.flatMap(value => (value.toUpperCase().match(/UQA[1-4]\d{2}(?!\d)/g) ?? [])));
+  return codes.size === 1 ? [...codes][0] : null;
+}
+
+function urbanZone(properties, code) {
+  if (code) return { 1: 'residential', 2: 'commercial', 3: 'industrial', 4: 'green' }[code[3]];
+  const values = Object.values(properties ?? {}).filter(value => typeof value === 'string');
   const labels = [['주거지역', 'residential'], ['상업지역', 'commercial'], ['공업지역', 'industrial'], ['녹지지역', 'green']];
   const label = labels.find(([name]) => values.some(value => value.replace(/\s/g, '').includes(name)));
   return label?.[1] ?? 'urban';
@@ -131,9 +136,13 @@ async function queryVworld(bounds, key, domain, dataset = 'LP_PA_CBND_BUBUN', zo
     for (const feature of collection.features) {
       const geometry = feature?.geometry;
       if (['Polygon', 'MultiPolygon'].includes(geometry?.type) && Array.isArray(geometry.coordinates)) {
+        const code = zone === 'urban' ? urbanZoneCode(feature.properties) : null;
+        const properties = zone === 'urban'
+          ? {zone:urbanZone(feature.properties, code), ...(code ? {zoneCode:code} : {})}
+          : zone ? {zone} : {};
         features.push({
           type: 'Feature',
-          properties: zone ? { zone: zone === 'urban' ? urbanZone(feature.properties) : zone } : {},
+          properties,
           geometry: { type: geometry.type, coordinates: geometry.coordinates }
         });
       }
