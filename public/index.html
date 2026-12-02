@@ -1380,7 +1380,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     ...Object.entries(editorLayerLabels).map(([layer, label]) => ['layer/' + layer, label, layerColorDefaults[layer]])
   ]);
   renderColorOptions(colorSettings.querySelector('[data-mark-colors]'), [
-    ['mark/north', '북쪽 화살표', mapMarkDefaults.north],
+    ['mark/north', '방위표', mapMarkDefaults.north],
     ['mark/scale', '스케일바 선', mapMarkDefaults.scale]
   ]);
   colorSettings.ontoggle = () => {
