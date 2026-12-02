@@ -13,6 +13,9 @@
 .analysis-control{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
 .analysis-control label{font-weight:600;font-size:14px}
 .analysis-control select{font:inherit;min-width:160px;padding:7px 10px;border:1px solid #a1b0a7;border-radius:6px;background:#fff;color:#172b26}
+.analysis-control .analysis-context-option{display:inline-flex;align-items:center;gap:5px;font-weight:500;cursor:pointer}
+.analysis-control .analysis-context-option[hidden]{display:none}
+.analysis-context-option input{accent-color:#214e40}
 .analysis-caption{margin:4px 0 10px;font-size:14px;color:#445e51}
 .editor-layers{display:flex;flex-wrap:wrap;gap:8px 14px;margin:10px 0 12px;padding:8px 12px;border:1px solid #becac0;border-radius:6px}
 .editor-layers legend{padding:0 4px;font-size:14px;font-weight:600}
@@ -124,6 +127,32 @@ const analysisLabels = {
   contours: '등고선'
 };
 let selectedAnalysis = 'base';
+let simplifyAnalysisContext = true;
+
+// Keep the subject prominent while retaining enough map detail to orient the reader.
+const analysisContext = {
+  levels:     { roads:.32, green:.24, water:.32, parcels:.14 },
+  lowHigh:    { roads:.30, green:.22, water:.28, parcels:.12 },
+  roads:      { buildings:.15, green:.24, water:.33, parcels:.11 },
+  transit:    { buildings:.16, roads:.38, green:.22, water:.30, parcels:.12 },
+  facilities: { roads:.29, green:.23, water:.32, parcels:.13 },
+  density:    { buildings:.16, roads:.29, green:.16, water:.24, parcels:.10 },
+  zoning:     { buildings:.13, roads:.32, green:.18, water:.35, parcels:.10 },
+  contours:   { buildings:.12, roads:.24, green:.26, water:.36, parcels:.10 }
+};
+
+function applyAnalysisContext(svg, mode, simplified) {
+  const profile = simplified ? analysisContext[mode] : null;
+  for (const node of svg.querySelectorAll('[data-analysis-context]')) {
+    const opacity = profile?.[node.getAttribute('data-analysis-context')];
+    if (opacity === undefined) node.removeAttribute('opacity');
+    else node.setAttribute('opacity', opacity);
+  }
+  for (const node of svg.querySelectorAll('[data-background-legend]')) {
+    if (profile) node.setAttribute('opacity', '.63');
+    else node.removeAttribute('opacity');
+  }
+}
 const levelBands = [
   ['1–2층', '#d3e8f5'], ['3–4층', '#9fc9e2'], ['5–9층', '#588db8'], ['10층 이상', '#244f75'], ['층수 미등록', '#c5c8c0']
 ];
@@ -234,12 +263,11 @@ function themeLayer(mode, data, radius) {
   const roadShapes = roads.map(({r, p}) => {
     const band = mode === 'roads' ? roadBands[roadBand(r)] : null;
     const wide = major.has(r.replace(/_link$/, ''));
-    const muted = ['facilities', 'zoning', 'contours'].includes(mode);
-    const color = band?.[1] ?? (muted ? (wide ? '#faf9f5' : '#e7eae2') : wide ? '#a4ada7' : '#c8ceca');
+    const color = band?.[1] ?? (wide ? '#a4ada7' : '#c8ceca');
     const width = band?.[2] ?? (wide ? 5 : 1.7);
     return '<path d="' + pathData(p) + '" stroke="' + color + '" stroke-width="' + width + '"/>';
   }).join('');
-  const baseColor = mode === 'base' || mode === 'roads' ? '#76827b' : mode === 'density' ? '#ad9d91' : '#c2c7c1';
+  const baseColor = '#76827b';
   const layer = {
     roads: roadShapes,
     buildings: polygonLayer(buildings.map(item => item.rings), 'building-footprints', baseColor, baseColor, '.45'),
@@ -289,8 +317,7 @@ function themeLayer(mode, data, radius) {
     layer.bands = transitBands;
     const points = places.filter(place => place.group === mode);
     layer.points = points.map(({p: [x, y], band}) =>
-      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="' + '3.6' +
-      '" fill="' + layer.bands[band][1] + '" stroke="#fff" stroke-width=".8"/>').join('');
+      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="4.1" fill="' + layer.bands[band][1] + '" stroke="#fff" stroke-width="1.1"/>').join('');
     layer.description = points.length
       ? '이 범위에 OpenStreetMap에 등록된 지점 ' + points.length.toLocaleString('ko-KR') + '개를 표시합니다.'
       : '이 범위에서 OpenStreetMap에 등록된 지점을 찾지 못했습니다.';
@@ -503,6 +530,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <label for="analysis-mode">분석 주제</label>
       <select id="analysis-mode">${Object.entries(analysisLabels).map(([value, label]) =>
         '<option value="' + value + '">' + label + '</option>').join('')}</select>
+      <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
     </div>
     <p class="analysis-caption" role="status" hidden></p>
     <fieldset class="editor-layers">
@@ -520,9 +548,10 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         ${landscape}
         <g class="analysis-surface"></g>
         <g class="analysis-underlay" data-map-layer="buildings"></g>
-        <g data-map-layer="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
-        <g class="editor-buildings" data-map-layer="buildings"></g>
-        <g data-map-layer="parcels">${parcels.layer}</g>
+        <g data-map-layer="roads" data-analysis-context="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
+        <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
+        <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
+        <g class="analysis-contour-overlay"></g>
         <g class="analysis-points"></g>
         <circle data-map-layer="center" r="3.5" fill="#214e40" stroke="#fff" stroke-width="1.2"/>
         <g data-map-layer="boundary">
@@ -534,15 +563,15 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         <text x="290" y="-296" font-size="16">↑ N</text>
         <g class="analysis-legend"></g>
         ${scaleBar(radius, -305, 322, '#214e40')}
-        <g data-map-layer="green">
+        <g data-map-layer="green" data-background-legend="">
           <rect x="-95" y="316" width="18" height="11" fill="${greenFill}" stroke="#91ad76" stroke-width="0.6"/>
           <text x="-70" y="326" font-size="12">녹지</text>
         </g>
-        <g data-map-layer="water">
+        <g data-map-layer="water" data-background-legend="">
           <rect x="0" y="316" width="18" height="11" fill="${waterFill}" stroke="${waterStroke}" stroke-width="0.6"/>
           <text x="25" y="326" font-size="12">수공간</text>
         </g>
-        <g data-map-layer="parcels">${parcels.key}</g>
+        <g data-map-layer="parcels" data-background-legend="">${parcels.key}</g>
         <g data-map-layer="boundary">
           <path d="M153 322h22" stroke="#c54732" stroke-width="2.5"/>
           <text x="183" y="326" font-size="12">대지 경계</text>
@@ -566,10 +595,13 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const unitsPerMetre = mapRadius / radius;
 
   const select = card.querySelector('#analysis-mode');
+  const contextToggle = card.querySelector('#analysis-context');
+  const contextOption = card.querySelector('.analysis-context-option');
   const description = card.querySelector('.analysis-caption');
   const buildingLayer = svg.querySelector('.editor-buildings');
   const underlay = svg.querySelector('.analysis-underlay');
   const surface = svg.querySelector('.analysis-surface');
+  const contours = svg.querySelector('.analysis-contour-overlay');
   let loadingSurface = false;
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
@@ -581,6 +613,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     buildingLayer.innerHTML = theme.buildings;
     underlay.innerHTML = theme.underlay;
     surface.replaceChildren();
+    contours.replaceChildren();
     pointsLayer.innerHTML = theme.points;
     legend.innerHTML = analysisLegend(analysisLabels[selectedAnalysis], theme.bands);
     legend.removeAttribute('display');
@@ -589,6 +622,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       setEditorLayerVisibility(svg, theme.layerName, editorVisibility[theme.layerName]);
     } else legend.removeAttribute('data-map-layer');
     const mode = selectedAnalysis;
+    contextOption.hidden = mode === 'base';
+    applyAnalysisContext(svg, mode, simplifyAnalysisContext);
     loadingSurface = mode === 'zoning' || mode === 'contours';
     description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
     description.hidden = !description.textContent;
@@ -596,7 +631,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     if (!loadingSurface) return;
     analysisSurface(mode, analysisData.origin, radius).then(result => {
       if (!card.isConnected || select.value !== mode) return;
-      surface.innerHTML = result.markup;
+      const target = mode === 'contours' ? contours : surface;
+      target.innerHTML = result.markup;
       legend.innerHTML = analysisLegend(analysisLabels[mode], result.bands, result.source);
       description.textContent = result.caption;
       loadingSurface = false;
@@ -610,6 +646,11 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   }
 
   select.value = selectedAnalysis;
+  contextToggle.checked = simplifyAnalysisContext;
+  contextToggle.onchange = () => {
+    simplifyAnalysisContext = contextToggle.checked;
+    applyAnalysisContext(svg, select.value, simplifyAnalysisContext);
+  };
   select.onchange = updateTheme;
   updateTheme();
 
@@ -798,8 +839,8 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
   key: parcelPaths ? '<path d="M79 322h15" stroke="' + parcelStroke + '" stroke-width="1"/><text x="99" y="326" font-size="11">필지 경계</text>' : '',
   credit: parcelPaths ? '<text x="-305" y="379" font-size="10">' + parcelData.credit + '</text>' : ''
  };
- const editableLandscape = '<g data-map-layer="green">' + greenMarkup + '</g>' +
-  '<g data-map-layer="water">' + streamMarkup + waterMarkup + '</g>';
+ const editableLandscape = '<g data-map-layer="green" data-analysis-context="green">' + greenMarkup + '</g>' +
+  '<g data-map-layer="water" data-analysis-context="water">' + streamMarkup + waterMarkup + '</g>';
  renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
  for(const road of [false,true]){
   const title=road?'도로망':'건물과 빈 공간', id=road?'roads':'buildings';
