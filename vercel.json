@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "public",
+  "regions": ["icn1"],
+  "functions": {
+    "api/parcels.mjs": {
+      "maxDuration": 25
+    }
+  }
+}

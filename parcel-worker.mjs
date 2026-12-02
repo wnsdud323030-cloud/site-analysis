@@ -32,9 +32,11 @@ export default {
       const features = await queryVworld(bounds, env.VWORLD_API_KEY.trim(), domain);
       headers.set('Cache-Control', 'public, max-age=300');
       return json({ type: 'FeatureCollection', features }, 200, headers);
-    } catch {
-      // Avoid exposing any upstream error body or URL with the operator's key.
-      return json({ error: 'parcel_provider_unavailable' }, 502, headers);
+    } catch (error) {
+      // Only return our diagnostic category and a validated provider code.
+      const reason = error instanceof ParcelProviderError ? error.message
+        : error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'upstream_timeout' : 'upstream_connection_failed';
+      return json({ error: 'parcel_provider_unavailable', reason }, 502, headers);
     }
   }
 };
@@ -59,30 +61,51 @@ function parcelBounds(params) {
   return bounds;
 }
 
+class ParcelProviderError extends Error {}
+
 async function queryVworld(bounds, key, domain) {
   const endpoint = new URL(vworldUrl);
   const params = new URLSearchParams({
     key, domain, service: 'data', version: '2.0', request: 'getfeature',
     data: 'LP_PA_CBND_BUBUN', format: 'json', size: '1000', crs: 'EPSG:4326',
-    geometry: 'true', attribute: 'false', geomfilter: 'BOX(' + bounds.join(',') + ')'
+    geometry: 'true', attribute: 'false', geomfilter: 'BOX(' + bounds.map(value => value.toFixed(7)).join(',') + ')'
   });
+  const requestOptions = {
+    signal: AbortSignal.timeout(18000),
+    redirect: 'manual',
+    headers: {
+      Accept: 'application/json',
+      'Accept-Encoding': 'identity',
+      Referer: domain.endsWith('/') ? domain : domain + '/'
+    }
+  };
   const features = [];
-  const signal = AbortSignal.timeout(18000);
   let lastPage = 1;
   for (let page = 1; page <= lastPage; page++) {
     params.set('page', String(page));
     endpoint.search = params;
-    const upstream = await fetch(endpoint, { signal, redirect: 'error' });
-    if (!upstream.ok) throw new Error('VWorld request failed');
+    let upstream = await fetch(endpoint, requestOptions);
+    if (page === 1 && upstream.status === 520) {
+      await upstream.body?.cancel();
+      params.set('size', '100');
+      endpoint.search = params;
+      upstream = await fetch(endpoint, requestOptions);
+    }
+    if (!upstream.ok) throw new ParcelProviderError('upstream_http_' + upstream.status);
 
-    const { response } = await upstream.json();
+    const body = await upstream.json().catch(() => null);
+    const response = body?.response;
+    if (!response) throw new ParcelProviderError('upstream_invalid_json');
     if ((response?.status === 'NOT_FOUND' || response?.status === 'ZERO_RESULT') && page === 1) return [];
     const collection = response?.result?.featureCollection;
     if (response?.status !== 'OK' || !Array.isArray(collection?.features)) {
-      throw new Error('Unexpected VWorld response');
+      const code = response.error?.code;
+      const validCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) &&
+        !code.toLowerCase().includes(key.toLowerCase());
+      throw new ParcelProviderError(validCode ? 'vworld_' + code : 'upstream_invalid_features');
     }
     const totalPages = Number(response.page?.total ?? page);
-    if (!Number.isSafeInteger(totalPages) || totalPages < page) throw new Error('Invalid VWorld page count');
+    if (!Number.isSafeInteger(totalPages) || totalPages < page) throw new ParcelProviderError('upstream_invalid_pagination');
     lastPage = totalPages;
 
     for (const feature of collection.features) {
