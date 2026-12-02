@@ -1269,10 +1269,10 @@ function setupMapAnnotations(card, svg, scale, state) {
   const layer = svg.querySelector('.map-annotations');
   const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['list', 'text', 'text-label', 'color', 'size', 'rotation', 'add', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'rotation', 'plane', 'add', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
-  const {list, text, color, size, rotation, add, remove, cancel, status} = elements;
+  const {list, text, color, size, rotation, plane, add, remove, cancel, status} = elements;
   let kind = state.items.find(item => item.id === state.selected)?.kind ?? 'arrow';
   let drag = null;
   let editable = false;
@@ -1309,6 +1309,19 @@ function setupMapAnnotations(card, svg, scale, state) {
     updatePreviews();
     redraw();
   };
+  const updatePlaneChoices = (value = plane.value) => {
+    const options = [new Option('맨 위 층 (기본)', '')];
+    for (const mode of explodedLayers) options.push(new Option(explodedLayerLabels[mode], mode));
+    if (value && !explodedLayers.includes(value)) {
+      options.push(new Option(explodedLayerLabels[value] + ' (분해도에서 제거됨)', value));
+    }
+    plane.replaceChildren(...options);
+    plane.value = value;
+  };
+  plane.onchange = () => {
+    const item = selected();
+    if (item) item.explodedPlane = plane.value;
+  };
   const select = item => {
     state.selected = item?.id ?? null;
     list.value = state.selected ?? '';
@@ -1317,6 +1330,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       color.value = item.color;
       size.value = item.size;
       rotation.value = item.rotation ?? 0;
+      updatePlaneChoices(item.explodedPlane ?? '');
       text.value = item.text ?? '';
     }
     setAction(null);
@@ -1331,6 +1345,7 @@ function setupMapAnnotations(card, svg, scale, state) {
   for (const button of palette) button.onclick = () => {
     kind = button.dataset.annotationKind;
     rotation.value = 0;
+    updatePlaneChoices('');
     select(null);
     text.value = '';
     if (kind === 'text') text.focus();
@@ -1476,9 +1491,11 @@ function setupMapAnnotations(card, svg, scale, state) {
     }
   });
   refreshList();
+  updatePlaneChoices();
   select(selected());
 
   return {
+    updatePlaneChoices,
     updateMode(canEdit, viewCamera) {
       finishDrag(false);
       editable = canEdit;
@@ -1516,7 +1533,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       const item = {
         id: state.nextId++, kind: kind, position: arrowStart ?? position,
         end: arrowStart ? position : null, color: color.value, size: size.valueAsNumber, rotation: readRotation(),
-        text: kind === 'text' ? text.value.trim() : ''
+        text: kind === 'text' ? text.value.trim() : '', explodedPlane: plane.value
       };
       state.items.push(item);
       refreshList();
@@ -1629,6 +1646,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         </div>
         <div class="annotation-row">
           <label>편집할 요소 <select data-annotation-list></select></label>
+          <label>분해도 표시 층 <select data-annotation-plane></select></label>
           <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
           <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
           <label>크기 <input type="number" min="8" max="72" step="1" value="20" data-annotation-size></label>
@@ -1977,6 +1995,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
 
 
   function updateStackControls() {
+    annotations.updatePlaneChoices();
     const previous = explodedChoice.value;
     const choices = Object.entries(explodedLayerLabels).filter(([key]) => !explodedLayers.includes(key));
     explodedChoice.replaceChildren(...choices.map(([key, label]) => new Option(label, key)));
@@ -2076,9 +2095,13 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
         plane, plan, thematic.has(plane.mode) ? themeLayer(plane.mode, analysisData, radius) : null,
         results.get(plane.mode), axonometricBuildings, camera
       )).join('') + scale;
-    const annotationLayer = document.createElementNS(svgNamespace, 'g');
-    drawMapAnnotations(annotationLayer, annotationState.items, unitsPerMetre, camera);
-    explodedSvg.querySelector('.exploded-plane').append(annotationLayer);
+    for (const plane of explodedSvg.querySelectorAll('[data-exploded-plane]')) {
+      const items = annotationState.items.filter(item => (item.explodedPlane || modes[0]) === plane.dataset.explodedPlane);
+      if (!items.length) continue;
+      const annotationLayer = document.createElementNS(svgNamespace, 'g');
+      drawMapAnnotations(annotationLayer, items, unitsPerMetre, camera);
+      plane.append(annotationLayer);
+    }
     applyMapColors(explodedSvg);
     applyDiagramTypography(explodedSvg);
     const unavailable = [...results].filter(([, result]) => result.unavailable).map(([mode]) => explodedLayerLabels[mode]);
