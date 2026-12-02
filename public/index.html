@@ -1631,7 +1631,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     <svg class="editor-map editor-exploded" xmlns="http://www.w3.org/2000/svg" aria-label="대지분석 분해도" hidden></svg>
     <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치 점은 검색한 주소를 나타냅니다.</details>`;
 
-  const svg = card.querySelector('svg');
+  const svg = card.querySelector('svg.editor-map:not(.editor-exploded)');
   const roadLayer = svg.querySelector('.editor-roads');
   const boundary = svg.querySelector('.editor-boundary');
   const vertices = svg.querySelector('.editor-vertices');
