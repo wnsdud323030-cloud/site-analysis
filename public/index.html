@@ -1389,18 +1389,25 @@ function setupMapAnnotations(card, svg, scale, state) {
     drag = {item, node, point, pointerId:event.pointerId, transform:node.getAttribute('transform') ?? '', offset:[0, 0]};
     svg.setPointerCapture(event.pointerId);
   });
-  svg.addEventListener('pointermove', event => {
-    if (drag?.pointerId !== event.pointerId) return;
+  const updateDragOffset = event => {
+    if (drag?.pointerId !== event.pointerId) return false;
     const point = mapPoint(event);
-    if (!point) return;
+    if (!point) return false;
     const dx = point.x - drag.point.x, dy = point.y - drag.point.y;
-    if (Math.hypot(dx, dy) < 2 && !svg.classList.contains('is-dragging-annotation')) return;
-    const [x, y] = drag.offset = translation(drag.item, dx / scale, dy / scale);
+    const moved = Math.hypot(dx, dy) >= 2 || svg.classList.contains('is-dragging-annotation');
+    if (moved) drag.offset = translation(drag.item, dx / scale, dy / scale);
+    return moved;
+  };
+  svg.addEventListener('pointermove', event => {
+    if (!updateDragOffset(event)) return;
+    const [x, y] = drag.offset;
     drag.node.setAttribute('transform', 'translate(' + x * scale + ' ' + y * scale + ') ' + drag.transform);
     svg.classList.add('is-dragging-annotation');
   });
   svg.addEventListener('pointerup', event => {
-    if (drag?.pointerId === event.pointerId) finishDrag(true);
+    if (drag?.pointerId !== event.pointerId) return;
+    updateDragOffset(event);
+    finishDrag(true);
   });
   const cancelPointer = event => {
     if (drag?.pointerId === event.pointerId) finishDrag(false);
