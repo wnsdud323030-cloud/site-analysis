@@ -119,8 +119,9 @@ const analysisLabels = {
   roads: '도로 위계',
   transit: '대중교통',
   facilities: '생활시설',
-  trees: '개별 수목',
-  density: '건물 밀집도'
+  density: '건물 밀집도',
+  zoning: '용도지역',
+  contours: '등고선'
 };
 let selectedAnalysis = 'base';
 const levelBands = [
@@ -136,7 +137,14 @@ const transitBands = [['버스', '#c25735'], ['철도·도시철도', '#276d97']
 const facilityBands = [
   ['교육·돌봄', '#f4d679'], ['의료', '#ec9cb5'], ['공공·문화', '#accb9e'], ['생활·상업', '#a8bfdc'], ['기타 건물', '#e4e6e0']
 ];
-const treeBands = [['등록 수목', '#468050']];
+const zoningBands = {
+  residential: ['주거', '#f2d883'], commercial: ['상업', '#edabc1'],
+  industrial: ['공업', '#b8b4df'], green: ['녹지', '#b0cf9e'],
+  managed: ['관리', '#ebc5a2'], agricultural: ['농림', '#ccd591'],
+  conservation: ['보전', '#93c0ae'], urban: ['도시지역', '#c6c8d7']
+};
+const contourBands = [['일반 등고선', '#ad896d'], ['굵은 등고선', '#7c533f']];
+const surfaceCache = new Map();
 const densityBands = [['1–5동', '#f5dfc3'], ['6–15동', '#e9b789'], ['16–30동', '#c97853'], ['31동 이상', '#8d484e']];
 
 function levelsValue(value) {
@@ -205,14 +213,15 @@ function createDensity(features, radius) {
   return { markup, total: cells.size };
 }
 
-function analysisLegend(title, bands) {
+function analysisLegend(title, bands, source = '') {
   if (!bands.length) return '';
   const mark = bands.map(([label, color], index) => {
-    const x = -305 + index * 117;
+    const x = -305 + index * (bands.length > 5 ? 76 : 117);
     return '<rect x="' + x + '" y="-310" width="11" height="8" rx="1.5" fill="' + color +
       '"/><text x="' + (x + 16) + '" y="-302" font-size="9.6">' + label + '</text>';
   }).join('');
-  return '<text x="-305" y="-316" font-size="13" font-weight="bold">' + title + '</text>' + mark;
+  const credit = source ? '<text x="306" y="-316" font-size="9.6" text-anchor="end">' + source + '</text>' : '';
+  return '<text x="-305" y="-316" font-size="13" font-weight="bold">' + title + '</text>' + credit + mark;
 }
 
 function themeLayer(mode, data, radius) {
@@ -225,7 +234,7 @@ function themeLayer(mode, data, radius) {
   const roadShapes = roads.map(({r, p}) => {
     const band = mode === 'roads' ? roadBands[roadBand(r)] : null;
     const wide = major.has(r.replace(/_link$/, ''));
-    const muted = mode === 'facilities';
+    const muted = ['facilities', 'zoning', 'contours'].includes(mode);
     const color = band?.[1] ?? (muted ? (wide ? '#faf9f5' : '#e7eae2') : wide ? '#a4ada7' : '#c8ceca');
     const width = band?.[2] ?? (wide ? 5 : 1.7);
     return '<path d="' + pathData(p) + '" stroke="' + color + '" stroke-width="' + width + '"/>';
@@ -276,17 +285,199 @@ function themeLayer(mode, data, radius) {
     layer.underlay = density.markup;
     layer.description = '100m 격자마다 대표 위치가 들어가는 건물 수를 표시합니다. 값이 있는 격자 ' +
       density.total.toLocaleString('ko-KR') + '개.';
-  } else if (mode !== 'base') {
-    layer.bands = mode === 'transit' ? transitBands : treeBands;
+  } else if (mode === 'transit') {
+    layer.bands = transitBands;
     const points = places.filter(place => place.group === mode);
     layer.points = points.map(({p: [x, y], band}) =>
-      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="' + (mode === 'trees' ? '2' : '3.6') +
+      '<circle cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) + '" r="' + '3.6' +
       '" fill="' + layer.bands[band][1] + '" stroke="#fff" stroke-width=".8"/>').join('');
     layer.description = points.length
       ? '이 범위에 OpenStreetMap에 등록된 지점 ' + points.length.toLocaleString('ko-KR') + '개를 표시합니다.'
       : '이 범위에서 OpenStreetMap에 등록된 지점을 찾지 못했습니다.';
   }
   return layer;
+}
+
+
+function analysisSurface(mode, origin, radius) {
+  const key = [mode, ...origin, radius].join(':');
+  if (!surfaceCache.has(key)) {
+    if (surfaceCache.size >= 12) surfaceCache.delete(surfaceCache.keys().next().value);
+    const pending = (mode === 'zoning' ? zoningSurface(origin, radius) : contourSurface(origin, radius))
+      .catch(error => {
+        surfaceCache.delete(key);
+        throw error;
+      });
+    surfaceCache.set(key, pending);
+  }
+  return surfaceCache.get(key);
+}
+
+async function zoningSurface(origin, radius) {
+  if (!parcelEndpoint) throw Error('용도지역은 공개 사이트에서 불러올 수 있습니다.');
+  const [lon, lat] = origin;
+  const url = new URL(parcelEndpoint, location.href);
+  url.search = new URLSearchParams({lon, lat, radius, layer:'zoning'});
+  let result;
+  try {
+    result = await (await response(url, 22000)).json();
+    if (result.type !== 'FeatureCollection' || !Array.isArray(result.features)) throw Error();
+  } catch {
+    throw Error('용도지역 데이터를 불러오지 못했습니다. 잠시 후 다시 분석해 주세요.');
+  }
+  const groups = new Map();
+  for (const feature of result.features) {
+    const zone = feature?.properties?.zone;
+    if (!Object.hasOwn(zoningBands, zone)) continue;
+    const rings = parseParcelBoundaries(feature)
+      .map(polygon => polygon.map(ring => ring.map(point => local(point, origin).map(value => value * mapRadius / radius))))
+      .filter(polygon => polygon.some(ring => crosses(ring, true)));
+    if (rings.length) groups.set(zone, (groups.get(zone) ?? []).concat(rings));
+  }
+  const entries = Object.entries(zoningBands).filter(([zone]) => groups.has(zone));
+  const markup = entries.map(([zone, [,fill]]) =>
+    polygonLayer(groups.get(zone), 'zoning-feature', fill, '#f9f8f4', '.75')).join('');
+  return {
+    markup: '<g fill-opacity=".84">' + markup + '</g>',
+    bands: entries.map(([,band]) => band),
+    source: '국토교통부 용도지역 · 브이월드',
+    caption: entries.length
+      ? '공개된 용도지역 경계를 색으로 표시합니다. 도면 분석용 참고 자료입니다.'
+      : '이 범위에 표시할 용도지역 경계를 찾지 못했습니다.'
+  };
+}
+
+const terrainTileSize = 256;
+
+function mercatorPixel(lon, lat, zoom) {
+  const size = terrainTileSize * 2 ** zoom;
+  const radians = lat * Math.PI / 180;
+  return [(lon + 180) * size / 360,
+    (1 - Math.asinh(Math.tan(radians)) / Math.PI) * size / 2];
+}
+
+async function readTerrainTile(zoom, col, row) {
+  const url = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + zoom + '/' + col + '/' + row + '.png';
+  const file = await (await response(url, 14000)).blob();
+  const bitmap = await createImageBitmap(file, { colorSpaceConversion: 'none' });
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = terrainTileSize;
+    const ctx = canvas.getContext('2d', {willReadFrequently:true});
+    ctx.drawImage(bitmap, 0, 0);
+    const pixels = ctx.getImageData(0, 0, terrainTileSize, terrainTileSize).data;
+    const meters = new Float32Array(terrainTileSize ** 2);
+    for (let i = 0; i < meters.length; i++) {
+      const k = i * 4;
+      const value = pixels[k] * 256 + pixels[k + 1] + pixels[k + 2] / 256 - 32768;
+      meters[i] = pixels[k + 3] && value > -32768 ? value : NaN;
+    }
+    return meters;
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function sampleElevation([lon, lat], radius) {
+  const count = 56;
+  const metresPerSample = (radius * 2) / count;
+  const cosLat = Math.cos(lat * Math.PI / 180);
+  const degreesPerMetreX = 1 / (111320 * cosLat);
+  const zoom = Math.max(4, Math.min(14,
+    Math.ceil(Math.log2(40075017 * cosLat / (terrainTileSize * metresPerSample)))));
+  const samples = [];
+  const tileCoords = new Map();
+
+  for (let row = 0; row <= count; row++) {
+    const points = [];
+    for (let col = 0; col <= count; col++) {
+      const x = col * metresPerSample - radius;
+      const y = row * metresPerSample - radius;
+      const position = mercatorPixel(lon + x * degreesPerMetreX, lat - y / 111320, zoom);
+      points.push(position);
+      const [px, py] = position.map(Math.floor);
+      for (const [x, y] of [[px, py], [px + 1, py], [px, py + 1], [px + 1, py + 1]]) {
+        const col = Math.floor(x / terrainTileSize);
+        const row = Math.floor(y / terrainTileSize);
+        tileCoords.set(col + ':' + row, [col, row]);
+      }
+    }
+    samples.push(points);
+  }
+
+  const tiles = new Map(await Promise.all(Array.from(tileCoords, async ([key, [col, row]]) =>
+    [key, await readTerrainTile(zoom, col, row)])));
+  const pixel = (x, y) => {
+    const col = Math.floor(x / terrainTileSize), row = Math.floor(y / terrainTileSize);
+    return tiles.get(col + ':' + row)[(y % terrainTileSize) * terrainTileSize + (x % terrainTileSize)];
+  };
+
+  return samples.map(points => points.map(([x, y]) => {
+    const left = Math.floor(x), top = Math.floor(y);
+    const dx = x - left, dy = y - top;
+    const upper = pixel(left, top) * (1 - dx) + pixel(left + 1, top) * dx;
+    const lower = pixel(left, top + 1) * (1 - dx) + pixel(left + 1, top + 1) * dx;
+    return upper * (1 - dy) + lower * dy;
+  }));
+}
+
+function contourSegments(grid, level) {
+  const steps = grid.length - 1;
+  const step = 2 * mapRadius / steps;
+  const paths = [];
+  for (let row = 0; row < steps; row++) {
+    for (let col = 0; col < steps; col++) {
+      const a = grid[row], b = grid[row + 1];
+      const heights = [a[col], a[col + 1], b[col + 1], b[col]];
+      if (!heights.every(Number.isFinite)) continue;
+      const above = heights.map(height => height >= level);
+      const crossing = [];
+      const x = -mapRadius + col * step, y = -mapRadius + row * step;
+      const corners = [[x, y], [x + step, y], [x + step, y + step], [x, y + step]];
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        if (above[i] === above[j]) continue;
+        const k = (level - heights[i]) / (heights[j] - heights[i]);
+        const [ax, ay] = corners[i], [bx, by] = corners[j];
+        crossing.push([ax + (bx - ax) * k, ay + (by - ay) * k]);
+      }
+      if (crossing.length === 2) paths.push(pathData(crossing));
+      if (crossing.length === 4) {
+        const centerAbove = heights.reduce((sum, height) => sum + height, 0) / 4 >= level;
+        const pairs = centerAbove === above[0] ? [[0, 1], [2, 3]] : [[0, 3], [1, 2]];
+        for (const [a, b] of pairs) paths.push(pathData([crossing[a], crossing[b]]));
+      }
+    }
+  }
+  return paths.join(' ');
+}
+
+async function contourSurface(origin, radius) {
+  let grid;
+  try { grid = await sampleElevation(origin, radius); }
+  catch { throw Error('지형 표고 데이터를 불러오지 못했습니다. 잠시 후 다시 분석해 주세요.'); }
+  const center = (grid.length - 1) / 2;
+  const values = grid.flatMap((row, y) =>
+    row.filter((height, x) => Number.isFinite(height) && Math.hypot(x - center, y - center) <= center));
+  if (!values.length) throw Error('이 범위의 표고 자료를 찾지 못했습니다.');
+  const low = Math.min(...values), high = Math.max(...values);
+  const interval = [5, 10, 20, 50, 100, 200].find(step => (high - low) / step <= 28) ?? 500;
+  const lines = [];
+  const start = Math.floor(low / interval) * interval + interval;
+  for (let height = start; height <= high; height += interval) {
+    const path = contourSegments(grid, height);
+    if (!path) continue;
+    const major = height % (interval * 5) === 0;
+    lines.push('<path d="' + path + '" stroke="' + contourBands[Number(major)][1] +
+      '" stroke-width="' + (major ? '1.45' : '.8') + '"><title>표고 ' + height + ' m</title></path>');
+  }
+  return {
+    markup: '<g class="contour-lines" fill="none" stroke-linecap="round">' + lines.join('') + '</g>',
+    bands: [[interval + 'm 등고선', contourBands[0][1]], [(interval * 5) + 'm 간격 굵은 선', contourBands[1][1]]],
+    source: 'Mapzen Terrain Tiles · SRTM / NASA',
+    caption: '표고 약 ' + Math.round(low) + '–' + Math.round(high) + 'm · 등고선 ' + interval + 'm 간격.' +
+      (lines.length ? ' 표고 모델을 바탕으로 계산한 참고용입니다.' : ' 이 간격의 등고선이 없는 범위입니다.')
+  };
 }
 
 function setEditorLayerVisibility(svg, layer, visible) {
@@ -327,6 +518,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       <circle r="300" fill="#f4f5f1" stroke="#aab7ad"/>
       <g clip-path="url(#editor-extent)">
         ${landscape}
+        <g class="analysis-surface"></g>
         <g class="analysis-underlay" data-map-layer="buildings"></g>
         <g data-map-layer="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
         <g class="editor-buildings" data-map-layer="buildings"></g>
@@ -377,6 +569,8 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
   const description = card.querySelector('.analysis-caption');
   const buildingLayer = svg.querySelector('.editor-buildings');
   const underlay = svg.querySelector('.analysis-underlay');
+  const surface = svg.querySelector('.analysis-surface');
+  let loadingSurface = false;
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
 
@@ -386,6 +580,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     roadLayer.innerHTML = theme.roads;
     buildingLayer.innerHTML = theme.buildings;
     underlay.innerHTML = theme.underlay;
+    surface.replaceChildren();
     pointsLayer.innerHTML = theme.points;
     legend.innerHTML = analysisLegend(analysisLabels[selectedAnalysis], theme.bands);
     legend.removeAttribute('display');
@@ -393,8 +588,25 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
       legend.setAttribute('data-map-layer', theme.layerName);
       setEditorLayerVisibility(svg, theme.layerName, editorVisibility[theme.layerName]);
     } else legend.removeAttribute('data-map-layer');
-    description.textContent = theme.description;
-    description.hidden = !theme.description;
+    const mode = selectedAnalysis;
+    loadingSurface = mode === 'zoning' || mode === 'contours';
+    description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
+    description.hidden = !description.textContent;
+    update();
+    if (!loadingSurface) return;
+    analysisSurface(mode, analysisData.origin, radius).then(result => {
+      if (!card.isConnected || select.value !== mode) return;
+      surface.innerHTML = result.markup;
+      legend.innerHTML = analysisLegend(analysisLabels[mode], result.bands, result.source);
+      description.textContent = result.caption;
+      loadingSurface = false;
+      update();
+    }).catch(error => {
+      if (!card.isConnected || select.value !== mode) return;
+      description.textContent = error.message;
+      loadingSurface = false;
+      update();
+    });
   }
 
   select.value = selectedAnalysis;
@@ -439,7 +651,7 @@ function renderBoundaryEditor(address, analysisData, landscape, parcels, radius,
     undo.disabled = !drawing || !points.length;
     finish.disabled = !drawing || points.length < 3 || beyondRadius;
     reset.disabled = !points.length;
-    save.disabled = editorVisibility.boundary && (beyondRadius || (drawing && points.length > 0));
+    save.disabled = loadingSurface || (editorVisibility.boundary && (beyondRadius || (drawing && points.length > 0)));
     status.textContent = beyondRadius ? '경계 일부가 지도 밖에 있습니다. 반경을 늘리거나 경계를 다시 그리세요.'
       : closed ? '대지 경계가 완성됐습니다. SVG로 저장할 수 있습니다.'
       : drawing ? '지도에서 대지 모서리를 순서대로 클릭하세요. 현재 ' + points.length + '점'
@@ -588,7 +800,7 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  };
  const editableLandscape = '<g data-map-layer="green">' + greenMarkup + '</g>' +
   '<g data-map-layer="water">' + streamMarkup + waterMarkup + '</g>';
- renderBoundaryEditor(address, {roads, buildings: buildingFeatures, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
+ renderBoundaryEditor(address, {origin, roads, buildings: buildingFeatures, places}, editableLandscape, parcels, radius, boundaryState, useOfficialBuildings);
  for(const road of [false,true]){
   const title=road?'도로망':'건물과 빈 공간', id=road?'roads':'buildings';
   const paths = road ? roads.map(({p, r}) => {
@@ -693,7 +905,6 @@ function classifyPlaces(tags) {
  else if (medicalPlaces.has(amenity)) categories.push(['facilities', 1]);
  else if (civicPlaces.has(amenity)) categories.push(['facilities', 2]);
  else if (amenity === 'marketplace' || retailPlaces.has(tags.get('shop'))) categories.push(['facilities', 3]);
- if (tags.get('natural') === 'tree') categories.push(['trees', 0]);
  return categories;
 }
 
