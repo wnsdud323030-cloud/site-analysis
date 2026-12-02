@@ -63,7 +63,11 @@
 .color-option input[aria-invalid="true"]{border-color:#ac3730}
 .color-help{display:block;margin:4px 0}
 .site-overview{margin:0 0 16px;padding:16px 20px;background:#fff;border:1px solid #becac0;border-radius:8px}
+.site-overview-groups{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px;margin-top:10px}
+.site-overview-group{padding:12px 14px;background:#f7f9f7;border:1px solid #dce4de;border-radius:6px}
+.site-overview-group h3{margin:0 0 8px;font-size:16px}
 .site-overview-address{margin:4px 0 12px;font-weight:600;overflow-wrap:anywhere}
+@media(max-width:800px){.site-overview-groups{grid-template-columns:minmax(0,1fr)}}
 .site-overview dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px 18px;margin:0}
 .site-overview dl>div{border-top:1px solid #dce4de;padding-top:8px}
 .site-overview dt{font-size:13px;color:#445e51}
@@ -82,16 +86,26 @@
 </form><div id="status" role="status"></div>
 <section class="site-overview" id="site-overview" aria-labelledby="site-overview-heading" hidden>
   <h2 id="site-overview-heading">대지 개요</h2>
-  <p class="site-overview-address" data-overview="address"></p>
-  <dl>
-    <div><dt>분석 반경</dt><dd data-overview="radius"></dd></div>
-    <div><dt>중심 좌표</dt><dd data-overview="coordinates"></dd></div>
-    <div><dt>중심점 필지 면적</dt><dd data-overview="parcel" aria-live="polite"></dd></div>
-    <div><dt>중심점 용도지역 분류</dt><dd data-overview="zoning" aria-live="polite"></dd></div>
-    <div><dt>범위에 걸치는 건물</dt><dd data-overview="buildings"></dd></div>
-    <div><dt>범위에 걸치는 도로·길</dt><dd data-overview="roads"></dd></div>
-  </dl>
-  <small data-overview="note"></small>
+  <div class="site-overview-groups">
+    <section class="site-overview-group" aria-labelledby="overview-target-heading">
+      <h3 id="overview-target-heading">대상 대지</h3>
+      <p class="site-overview-address" data-overview="address"></p>
+      <dl>
+        <div><dt>검색 중심 좌표</dt><dd data-overview="coordinates"></dd></div>
+        <div><dt>중심점 필지 면적</dt><dd data-overview="parcel" aria-live="polite"></dd></div>
+        <div><dt>중심점 용도지역 분류</dt><dd data-overview="zoning" aria-live="polite"></dd></div>
+      </dl>
+      <small data-overview="note"></small>
+    </section>
+    <section class="site-overview-group" aria-labelledby="overview-area-heading">
+      <h3 id="overview-area-heading">분석 범위</h3>
+      <dl>
+        <div><dt>분석 반경</dt><dd data-overview="radius"></dd></div>
+        <div><dt>범위에 걸치는 건물</dt><dd data-overview="buildings"></dd></div>
+        <div><dt>범위에 걸치는 도로·길</dt><dd data-overview="roads"></dd></div>
+      </dl>
+    </section>
+  </div>
 </section>
 <details class="parcel-settings">
   <summary>필지 경계</summary>
