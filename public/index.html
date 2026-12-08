@@ -124,7 +124,7 @@
 </details>
 <div id="editor-host"></div>
 <footer>
-  <div>중심점은 검색한 주소의 위치입니다.</div>
+  <div>강조된 대지는 검색한 주소 좌표를 포함하는 필지입니다. 필지 경계는 참고용입니다.</div>
   <div>주소 검색 · Esri</div>
   <div>도로·녹지·수공간 · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors (ODbL)</a></div>
   <div>건물 · <a href="https://www.arcgis.com/home/item.html?id=b2c7a37bac8d4e40a85435b3f3d96d05">행정안전부 주소기반산업지원서비스 / Esri Korea</a></div>
@@ -151,6 +151,7 @@ const parcelEndpoint = ['http:', 'https:'].includes(location.protocol)
  : null;
 let parcelData = null;
 let parcelRequest = 0;
+let pendingParcelQuery = null;
 const norm=s=>s.replace(/^경남\s/,'경상남도 ').replace(/[\s,]/g,'');
 function local([lon,lat],[x,y]){return [(lon-x)*111320*Math.cos(y*Math.PI/180),(y-lat)*111320]}
 function crosses(points,polygon){
@@ -178,7 +179,7 @@ const layerColorDefaults = {
   green: greenFill,
   water: waterFill,
   parcels: parcelStroke,
-  center: '#214e40'
+  center: '#b9482b'
 };
 const mapMarkDefaults = {north:'#214e40', scale:'#214e40'};
 const mapColorOverrides = new Map();
@@ -467,10 +468,13 @@ function analysisLegend(mode, title, bands, source = '') {
   return '<text x="10" y="18" font-size="13" font-weight="bold">' + title + '</text>' + metadata + mark;
 }
 
-function mapLayerLegend(hasParcelBoundaries) {
+function mapLayerLegend(hasParcelBoundaries, hasSiteArea) {
   const entries = [
     ['green', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + greenFill + '" stroke="#91ad76" stroke-width=".6"' + colorAttributes('layer/green', 'fill stroke') + '/>'],
     ['water', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' + waterFill + '" stroke="' + waterStroke + '" stroke-width=".6"' + colorAttributes('layer/water', 'fill stroke') + '/>'],
+    ...(hasSiteArea ? [['center', '<rect x="10" y="-8" width="11" height="8" rx="1" fill="' +
+      layerColorDefaults.center + '" fill-opacity=".28" stroke="' + layerColorDefaults.center +
+      '" stroke-width="1.2"' + colorAttributes('layer/center', 'fill stroke') + '/>']] : []),
     ...(hasParcelBoundaries ? [['parcels', '<path d="M10 -4h11" stroke="' + parcelStroke + '" stroke-width="1"' + colorAttributes('layer/parcels', 'stroke') + '/>']] : [])
   ];
   const rows = entries.map(([layer, symbol]) =>
@@ -1260,9 +1264,10 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
   solids.innerHTML = axonometricBuildingMarkup(buildings, colors, camera, heightFactor);
   target.append(solids);
 
-  // Keep site markers visible above the rendered buildings.
+  // Keep the site boundary and analysis symbols legible above the rendered buildings.
   const overlay = document.createElementNS(svgNamespace, 'g');
   overlay.setAttribute('transform', camera.transform);
+  overlay.setAttribute('clip-path', 'url(#editor-extent)');
   for (const node of ground.querySelectorAll('[data-map-layer="center"], .analysis-points')) {
     overlay.append(node);
   }
@@ -1328,7 +1333,7 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
     solids = '<g class="stack-buildings">' + axonometricBuildingMarkup(buildings, colors, camera, .56) + '</g>';
   }
 
-  const point = pt('center');
+  const siteArea = editorVisibility.center ? pt('center') : '';
   const ink = layerColorDefaults.background;
   const note = result?.unavailable ? '자료 없음' : mode === 'sunlight' ? sunlightDate : '';
   const categories = result?.bands ?? (mode === 'sunlight' ? sunlightBands : theme?.bands ?? []);
@@ -1342,7 +1347,8 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
     '<g transform="' + camera.transform + '"><circle r="' + mapRadius + '" fill="' + ink +
     '" stroke="#aab7ad" stroke-width="1.2" data-color-fill="layer/background"/>' +
     '<g clip-path="url(#exploded-extent)">' + ground + '</g></g>' + solids +
-    '<g transform="' + camera.transform + '">' + point + marker + '</g>' +
+    '<g transform="' + camera.transform + '"><g clip-path="url(#exploded-extent)">' + siteArea +
+    '</g>' + marker + '</g>' +
     '<g class="stack-plane-label" transform="translate(318 0) scale(' + labelScale + ') translate(-318 0)">' +
     '<text x="318" y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
     (note ? '<text x="318" y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g></g>';
@@ -1912,6 +1918,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       ${Object.entries(editorLayerLabels).map(([layer, label]) =>
         '<label><input type="checkbox" data-layer-toggle="' + layer + '"> ' + label + '</label>').join('')}
     </fieldset>
+    <p class="editor-status" data-site-area-status role="status"></p>
     <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
       <summary>색상 설정</summary>
       <small class="color-help">색을 선택하거나 HEX 코드를 입력하세요. 예: #2F6F59</small>
@@ -2026,7 +2033,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
           <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
           <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
           <g class="analysis-points"></g>
-          <circle data-map-layer="center" r="3.5" fill="${layerColorDefaults.center}" stroke="#fff" stroke-width="1.2" data-color-fill="layer/center"/>
+          <g data-map-layer="center">${parcels.siteMarkup}</g>
         </g>
       </g>
       <g class="map-axonometric" display="none"></g>
@@ -2036,15 +2043,17 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         <g class="map-north" color="#214e40" aria-label="북쪽"></g>
         <g class="analysis-legend"></g>
         <g class="map-scale-position">${scaleBar(radius, 0, 0)}</g>
-        <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer))}</g>
+        <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer), Boolean(parcels.siteMarkup))}</g>
       </g>
     </svg>
     <svg class="editor-map editor-exploded" xmlns="http://www.w3.org/2000/svg" aria-label="대지분석 분해도" hidden></svg>
-    <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치 점은 검색한 주소를 나타냅니다.</details>`;
+    <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치는 검색한 주소 좌표가 속한 필지의 면과 외곽선으로 표시합니다.</details>`;
 
   const svg = card.querySelector('svg.editor-map:not(.editor-exploded)');
   const roadLayer = svg.querySelector('.editor-roads');
-  const status = card.querySelector('.editor-status');
+  const status = card.querySelector('.editor-status:not([data-site-area-status])');
+  const siteAreaStatus = card.querySelector('[data-site-area-status]');
+  siteAreaStatus.textContent = parcels.siteStatus;
   const save = card.querySelector('[data-action="save"]');
   const exportFormat = card.querySelector('[data-export-format]');
   const cadFormat = exportFormat.querySelector('[value="dxf"]');
@@ -2357,6 +2366,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         if (toggle.checked) void refreshParcelBoundaries();
       } else {
         editorVisibility[layer] = toggle.checked;
+        if (layer === 'center' && toggle.checked) void refreshParcelBoundaries();
       }
       setEditorLayerVisibility(svg, layer, toggle.checked);
       update();
@@ -2490,6 +2500,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
 
   function update() {
     const showStack = showExploded;
+    siteAreaStatus.hidden = !editorVisibility.center;
     if (!showStack && select.value === 'sunlight') {
       const markup = currentSunlight().markup;
       if (displayedSunlight !== markup) {
@@ -2590,7 +2601,8 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     updateExportControls();
     try {
       if (format === 'dxf') {
-        saveMapFile(mapDxf(analysisData.cad, editorVisibility, radius), prefix + '2D_CAD', format);
+        const visibleLayers = {...editorVisibility, parcels:parcelToggle.checked};
+        saveMapFile(mapDxf(analysisData.cad, visibleLayers, radius), prefix + '2D_CAD', format);
         status.textContent = '';
         return;
       }
@@ -2603,7 +2615,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         : editorVisibility.buildings;
       const includeParcelCredit = exploded ? explodedLayers.includes('parcels') : parcelToggle.checked;
       if (useOfficialBuildings && includeBuildingCredit) credits.push(officialBuildingCredit);
-      if (parcels.credit && includeParcelCredit) credits.push(parcels.credit);
+      if (parcels.credit && (includeParcelCredit || (editorVisibility.center && parcels.siteMarkup))) credits.push(parcels.credit);
       if (copy.querySelector('.satellite-imagery')) credits.push(imageryCredit);
 
       copy.removeAttribute('class');
@@ -2784,7 +2796,7 @@ function mapDxf(data, visibility, radius) {
     ['WATER_AREAS', 5, 'water', data.waterAreas, true],
     ['WATERWAYS', 4, 'water', data.waterways, false],
     ['PARCELS', 30, 'parcels', data.parcels, true],
-    ['SITE_CENTER', 1, 'center', [], false],
+    ['SITE_PARCEL', 1, 'center', data.siteParcels, true],
     ['ANALYSIS_LIMIT', 8, null, [], false]
   ].filter(([, , toggle]) => !toggle || visibility[toggle]);
 
@@ -2831,7 +2843,10 @@ function mapDxf(data, visibility, radius) {
   }
 
   add(999, 'OpenStreetMap contributors - https://www.openstreetmap.org/copyright');
-  if (visibility.parcels && data.parcels.length) add(999, 'Parcel boundaries: MOLIT / VWorld (reference only)');
+  if ((visibility.parcels && data.parcels.length) || (visibility.center && data.siteParcels.length)) {
+    add(999, data.parcelSource === 'upload' ? 'Parcel boundaries: supplied GeoJSON (reference only)' :
+      'Parcel boundaries: MOLIT / VWorld (reference only)');
+  }
   add(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1015', 9, '$INSUNITS', 70, 6,
     9, '$MEASUREMENT', 70, 1, 9, '$LUNITS', 70, 2, 0, 'ENDSEC');
   add(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LTYPE', 5, '10', 100, 'AcDbSymbolTable', 70, 1,
@@ -2845,10 +2860,6 @@ function mapDxf(data, visibility, radius) {
   add(0, 'ENDTAB', 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
   for (const [name, , , paths, closed] of layers) {
     for (const path of paths) outline(name, path, closed);
-  }
-  if (visibility.center) {
-    entity('POINT', 'SITE_CENTER', 'AcDbPoint');
-    add(10, 0, 20, 0, 30, 0);
   }
   entity('CIRCLE', 'ANALYSIS_LIMIT', 'AcDbCircle');
   add(10, 0, 20, 0, 30, 0, 40, radius, 0, 'ENDSEC', 0, 'EOF');
@@ -2899,10 +2910,23 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  // Established surface outlines cover their own centerlines.
  const parcelData = parcelsForView(origin, radius);
  const parcelRings = parcelData ? projectPolygons(parcelData.boundaries) : [];
- const parcelPaths = parcelRings.map(rings => rings.map(ring => pathData(ring) + ' Z').join(' ')).join(' ');
+ const parcelPaths = parcelRings.map(footprintPath).join(' ');
+ const site = findAddressParcel(parcelData?.features ?? [], origin);
+ const siteRings = site.map(polygon => polygon.map(ring => ring.map(projectPoint)));
+ const siteIsCut = siteRings.some(polygon => polygon.some(ring => ring.some(point => Math.hypot(...point) > mapRadius)));
+ const siteStatus = parcelData
+  ? (siteRings.length ? (siteIsCut ? '분석 반경을 늘리면 필지 전체를 볼 수 있습니다.' : '') :
+    '검색한 주소 좌표에서 필지 하나를 확인하지 못했습니다.')
+  : (parcelEndpoint ? '대지 위치에 해당하는 필지를 확인하는 중입니다…' :
+    '필지 좌표 파일을 불러오면 대지 위치를 면으로 표시할 수 있습니다.');
  const parcels = {
   layer: parcelPaths ? '<path class="parcel-boundaries" data-color-stroke="layer/parcels" d="' + parcelPaths + '" fill="none" stroke="' + parcelStroke + '" stroke-width="0.8" stroke-linejoin="round"/>' : '',
-  credit: parcelPaths ? parcelData.credit : ''
+  siteMarkup: siteRings.length ? '<path class="site-area" d="' + siteRings.map(footprintPath).join(' ') +
+    '" fill="' + layerColorDefaults.center + '" fill-opacity=".28" fill-rule="evenodd" stroke="' +
+    layerColorDefaults.center + '" stroke-width="2.1" stroke-linejoin="round"' +
+    colorAttributes('layer/center', 'fill stroke') + '/>' : '',
+  siteStatus,
+  credit: parcelPaths || siteRings.length ? parcelData.credit : ''
  };
  const editableLandscape = '<g data-map-layer="green" data-analysis-context="green">' + greenMarkup + '</g>' +
   '<g data-map-layer="water" data-analysis-context="water">' + streamMarkup + waterMarkup + '</g>';
@@ -2923,7 +2947,8 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  const cad = {
   osmBuildings: buildingsInCircle(osmBuildings).flatMap(building => building.rings),
   roads, green: greenPolygons.flat(), waterAreas: waterPolygons.flat(),
-  waterways: waterwayPaths.map(waterway => waterway.path), parcels: parcelRings.flat()
+  waterways: waterwayPaths.map(waterway => waterway.path), parcels: parcelRings.flat(),
+  siteParcels: siteRings.flat(), parcelSource: parcelData?.origin ? 'vworld' : 'upload'
  };
  renderMapEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places, cad,
   naturalLandscape, treeCount:treePoints.length}, editableLandscape, parcels, radius, useOfficialBuildings);
@@ -3237,8 +3262,26 @@ function parseParcelFeatures(geojson) {
  }).filter(feature => feature.length);
 }
 
-function parseParcelBoundaries(geojson) {
- return parseParcelFeatures(geojson).flat();
+function findAddressParcel(features, origin) {
+ const [lon, lat] = origin;
+ // A shared edge can belong to two parcels. In that case there is no unique match.
+ const ringContainsAddress = ring => {
+  let inside = false;
+  for (let i = 1; i < ring.length; i++) {
+   const [x1, y1] = ring[i - 1], [x2, y2] = ring[i];
+   const dx = x2 - x1, dy = y2 - y1;
+   const squaredLength = dx * dx + dy * dy;
+   if (squaredLength) {
+    const t = ((lon - x1) * dx + (lat - y1) * dy) / squaredLength;
+    if (t >= 0 && t <= 1 && Math.hypot(lon - x1 - t * dx, lat - y1 - t * dy) < 1e-10) return true;
+   }
+   if ((y1 > lat) !== (y2 > lat) && lon < x1 + (lat - y1) * dx / dy) inside = !inside;
+  }
+  return inside;
+ };
+ const matches = features.filter(polygons => polygons.some(([outer, ...holes]) =>
+  ringContainsAddress(outer) && !holes.some(ringContainsAddress)));
+ return matches.length === 1 ? matches[0] : [];
 }
 
 function coversParcels(data, [lon, lat], radius) {
@@ -3261,8 +3304,8 @@ async function fetchParcelBoundaries(origin, radius) {
  if (collection?.type !== 'FeatureCollection' || !Array.isArray(collection.features)) {
   throw Error('필지 경계 응답을 읽지 못했습니다.');
  }
- const boundaries = parseParcelBoundaries(collection);
- return {boundaries, origin, radius, credit:'필지: 국토교통부 연속지적도 · 브이월드 (참고용)'};
+ const features = parseParcelFeatures(collection);
+ return {features, boundaries:features.flat(), origin, radius, credit:'필지: 국토교통부 연속지적도 · 브이월드 (참고용)'};
 }
 
 function updateParcelStatus(data) {
@@ -3280,11 +3323,17 @@ async function refreshParcelBoundaries() {
   updateParcelStatus(parcelData);
   return;
  }
- if (!parcelEndpoint || !parcelToggle.checked) return;
- const request = ++parcelRequest;
+ if (!parcelEndpoint || !(parcelToggle.checked || editorVisibility.center)) return;
  const {origin} = loadedMap;
  const radius = displayedRadius;
+ if (pendingParcelQuery?.origin === origin && pendingParcelQuery.radius === radius &&
+     pendingParcelQuery.request === parcelRequest) return;
+ const request = ++parcelRequest;
+ const query = {origin, radius, request};
+ pendingParcelQuery = query;
  parcelStatus.textContent = '현재 주소 주변의 필지 경계를 불러오고 있습니다…';
+ const siteStatus = editorHost.querySelector('[data-site-area-status]');
+ if (siteStatus) siteStatus.textContent = '대지 위치에 해당하는 필지를 확인하는 중입니다…';
  try {
   const data = await fetchParcelBoundaries(origin, radius);
   if (request === parcelRequest && coversParcels(data, loadedMap.origin, displayedRadius)) {
@@ -3296,7 +3345,11 @@ async function refreshParcelBoundaries() {
   if (request === parcelRequest && origin === loadedMap.origin && radius === displayedRadius) {
    parcelStatus.textContent = error instanceof TypeError || error.name === 'TimeoutError'
     ? '필지 경계 서비스에 연결하지 못했습니다. 잠시 후 다시 분석해 주세요.' : error.message;
+   const currentSiteStatus = editorHost.querySelector('[data-site-area-status]');
+   if (currentSiteStatus) currentSiteStatus.textContent = '필지 자료를 불러오지 못했습니다. 다시 분석하거나 필지 좌표 파일을 불러오세요.';
   }
+ } finally {
+  if (pendingParcelQuery === query) pendingParcelQuery = null;
  }
 }
 
@@ -3305,10 +3358,11 @@ parcelFileInput.onchange = async () => {
  if (!file) return;
  const request = ++parcelRequest;
  try {
-  const boundaries = parseParcelBoundaries(JSON.parse(await file.text()));
+  const features = parseParcelFeatures(JSON.parse(await file.text()));
+  const boundaries = features.flat();
   if (request !== parcelRequest) return;
   if (!boundaries.length) throw Error('좌표계가 WGS84인 필지 GeoJSON 파일을 선택하세요.');
-  parcelData = {boundaries, credit:'필지: 불러온 GeoJSON 파일 (참고용)'};
+  parcelData = {features, boundaries, credit:'필지: 불러온 GeoJSON 파일 (참고용)'};
   parcelToggle.checked = true;
   if (loadedMap) {
    render(loadedMap, displayedRadius);
