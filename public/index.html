@@ -153,6 +153,11 @@
 .editor-workspace-panel .analysis-overlay-options label{display:flex;align-items:center;gap:5px;font-size:13px;white-space:nowrap;cursor:pointer}
 .analysis-overlay-options input,.analysis-context-option input{flex:none;accent-color:#214e40}
 .analysis-caption{white-space:pre-line}
+.map-aspect-inputs{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px;align-items:center}
+.map-aspect-inputs[hidden]{display:none}
+.map-aspect-inputs input{width:100%;padding:5px 6px}
+.map-aspect-inputs label{display:grid;gap:3px}
+.map-aspect-inputs span{align-self:end;padding:4px 0}
 @media(min-width:700px) and (max-width:1079px){
   .workspace-editor{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"map map" "left right"}
 }
@@ -213,6 +218,47 @@ const radiusInput = document.querySelector('#radius');
 const sampleRadius = 300;
 // 지도 그림에서 원의 크기는 고정하고, 실제 거리를 이 좌표계로 환산합니다.
 const mapRadius = 300;
+const roundMapExtent = {halfWidth:mapRadius, halfHeight:mapRadius};
+const mapShapeSettings = {kind:'circle', width:4, height:3};
+
+function currentMapExtent() {
+  if (mapShapeSettings.kind === 'circle') return roundMapExtent;
+  // Keep each corner inside the analysis circle, where data has already been fetched.
+  const {width, height} = mapShapeSettings;
+  const maximum = Math.max(width, height);
+  const x = width / maximum, y = height / maximum;
+  const scale = mapRadius / Math.hypot(x, y);
+  return {halfWidth:x * scale, halfHeight:y * scale};
+}
+
+function extentShapeMarkup(extent, attributes = '') {
+  if (extent === roundMapExtent) return '<circle r="' + mapRadius + '"' + attributes + '/>';
+  const {halfWidth:x, halfHeight:y} = extent;
+  return '<rect x="' + -x + '" y="' + -y + '" width="' + (2 * x) + '" height="' + (2 * y) + '"' + attributes + '/>';
+}
+
+function extentContains(extent, [x, y]) {
+  const tolerance = 1e-7;
+  return extent === roundMapExtent ? Math.hypot(x, y) <= mapRadius + tolerance :
+    Math.abs(x) <= extent.halfWidth + tolerance && Math.abs(y) <= extent.halfHeight + tolerance;
+}
+
+function rectanglePlanes({halfWidth, halfHeight}) {
+  return [[1, 0, halfWidth], [-1, 0, halfWidth], [0, 1, halfHeight], [0, -1, halfHeight]];
+}
+
+function projectedMapExtent(extent, camera) {
+  if (!camera) return extent;
+  if (extent === roundMapExtent) return {halfWidth:mapRadius, halfHeight:mapRadius * camera.depth};
+  const c = Math.abs(camera.cosine), s = Math.abs(camera.sine);
+  const {halfWidth:x, halfHeight:y} = extent;
+  return {halfWidth:x * c + y * s, halfHeight:(x * s + y * c) * camera.depth};
+}
+
+function projectedMapBase(extent, camera, offset, fill) {
+  return '<g transform="translate(0 ' + offset + ') ' + camera.transform + '">' +
+    extentShapeMarkup(extent, ' fill="' + fill + '"') + '</g>';
+}
 const sampleMap = { query: sample, address: sample, origin: center, ways: original, buildingRelations: [], greens: null, waterAreas: [], waterways: [], publicPlaces: [], radius: sampleRadius, source: '저장된 지도 · 녹지·수공간 미포함' };
 let loadedMap = null;
 let displayedRadius = sampleRadius;
@@ -327,9 +373,10 @@ function polygonLayer(polygons, className, fill, stroke, strokeWidth, colorKey, 
   return '<g class="' + className + '"' + colorAttributes(colorKey, paint) + ' fill="' + fill + '" fill-rule="evenodd" stroke="' + stroke + '" stroke-width="' + strokeWidth + '" stroke-linejoin="round">' + paths + '</g>';
 }
 
-function scaleBar(radius, right, y, textScale = 1) {
+function scaleBar(radius, right, y, textScale = 1, halfWidth = mapRadius) {
   const color = mapColorOverrides.get('mark/scale') ?? mapMarkDefaults.scale;
-  const target = radius / 3;
+  const target = radius * halfWidth / (3 * mapRadius);
+  if (target < .001) return '';
   const magnitude = 10 ** Math.floor(Math.log10(target));
   const distance = [5, 2, 1].find(value => value * magnitude <= target) * magnitude;
   const length = (distance * mapRadius / radius).toFixed(2);
@@ -534,8 +581,12 @@ function scaledLegendBox({x, y, width, height}, factor) {
   return {x:x * factor, y:y * factor, width:width * factor, height:height * factor};
 }
 
-function legendClearance(box, offsetY, contentInset) {
+function legendClearance(box, offsetY, contentInset, rectangularBounds) {
   const top = box.y + offsetY, bottom = top + box.height;
+  if (rectangularBounds) {
+    if (top > rectangularBounds.bottom + 6 || bottom < rectangularBounds.top - 6) return 0;
+    return rectangularBounds.halfWidth + 6 + box.x + box.width - contentInset;
+  }
   const nearestY = top > 0 ? top : bottom < 0 ? -bottom : 0;
   const clearRadius = mapRadius + 6;
   if (nearestY >= clearRadius) return 0;
@@ -1261,20 +1312,25 @@ function northArrowMarkup(camera) {
 }
 const axonometricClipSides = 64;
 const axonometricClipLimit = mapRadius * Math.cos(Math.PI / axonometricClipSides);
+const roundBuildingPlanes = Array.from({length:axonometricClipSides}, (_, edge) => {
+  const angle = 2 * Math.PI * (edge + .5) / axonometricClipSides;
+  return [Math.cos(angle), Math.sin(angle), axonometricClipLimit];
+});
 
-function clipAxonometricRing(ring) {
+function clipAxonometricRing(ring, extent, planes) {
   const last = ring.at(-1);
   let points = last && last[0] === ring[0][0] && last[1] === ring[0][1] ? ring.slice(0, -1) : ring;
-  if (points.every(([x, y]) => Math.hypot(x, y) <= axonometricClipLimit)) return points;
-  // Clip edge buildings at their footprints, so walls and roofs stop at the circular site edge.
-  for (let edge = 0; edge < axonometricClipSides && points.length; edge++) {
-    const angle = 2 * Math.PI * (edge + .5) / axonometricClipSides;
-    const nx = Math.cos(angle), ny = Math.sin(angle);
+  const inside = extent === roundMapExtent ? ([x, y]) => Math.hypot(x, y) <= axonometricClipLimit :
+    point => extentContains(extent, point);
+  if (points.every(inside)) return points;
+  // Clip the footprint before raising walls and roofs.
+  for (const [nx, ny, limit] of planes) {
+    if (!points.length) break;
     const next = [];
     let from = points.at(-1);
-    let fromDistance = nx * from[0] + ny * from[1] - axonometricClipLimit;
+    let fromDistance = nx * from[0] + ny * from[1] - limit;
     for (const to of points) {
-      const toDistance = nx * to[0] + ny * to[1] - axonometricClipLimit;
+      const toDistance = nx * to[0] + ny * to[1] - limit;
       if ((fromDistance <= 0) !== (toDistance <= 0)) {
         const t = fromDistance / (fromDistance - toDistance);
         next.push([from[0] + t * (to[0] - from[0]), from[1] + t * (to[1] - from[1])]);
@@ -1288,12 +1344,13 @@ function clipAxonometricRing(ring) {
   return points;
 }
 
-function prepareAxonometricBuildings(buildings, unitsPerMetre) {
+function prepareAxonometricBuildings(buildings, unitsPerMetre, extent) {
+  const planes = extent === roundMapExtent ? roundBuildingPlanes : rectanglePlanes(extent);
   const tallest = buildings.reduce((height, building) =>
     Math.max(height, (building.levels ?? sunlightDefaultFloors) * sunlightFloorHeight), 0);
   const heightScale = Math.min(unitsPerMetre, tallest ? 135 / tallest : unitsPerMetre);
   return buildings.map(({rings, levels}) => {
-    const clippedRings = rings.map(clipAxonometricRing).filter(ring => ring.length >= 3);
+    const clippedRings = rings.map(ring => clipAxonometricRing(ring, extent, planes)).filter(ring => ring.length >= 3);
     return {
       key: footprintPath(rings), rings: clippedRings,
       center: clippedRings.length ? representativePoint(clippedRings[0]) : [0, 0],
@@ -1340,7 +1397,7 @@ function axonometricBuildingMarkup(buildings, colors, camera, heightFactor = 1, 
   }).join('');
 }
 
-function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
+function updateAxonometricMap(target, plan, buildingLayer, buildings, camera, extent) {
   const ground = plan.cloneNode(true);
   ground.removeAttribute('display');
   ground.removeAttribute('class');
@@ -1351,13 +1408,8 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
     node.removeAttribute('data-color-stroke');
   }
 
-  const base = document.createElementNS(svgNamespace, 'ellipse');
-  base.setAttribute('rx', mapRadius);
-  base.setAttribute('ry', mapRadius * camera.depth);
-  base.setAttribute('cy', '10');
-  base.setAttribute('fill', '#bcc4c6');
-
-  target.replaceChildren(base, ground);
+  target.innerHTML = projectedMapBase(extent, camera, 10, '#bcc4c6');
+  target.append(ground);
   if (buildingLayer.getAttribute('display') === 'none' || buildingLayer.getAttribute('opacity') === '0') return;
   const colors = new Map();
   const roofEdges = new Map();
@@ -1396,8 +1448,8 @@ const explodedLayers = ['levels', 'roads', 'water', 'green', 'parcels', 'base'];
 const explodedBuildingModes = new Set(['base', 'levels', 'facilities']);
 let showExploded = false;
 
-function explodedLayout(modes, depth, sunlightTop) {
-  const planeRadius = Math.ceil(mapRadius * depth);
+function explodedLayout(modes, planeHalfHeight, sunlightTop) {
+  const planeRadius = Math.ceil(planeHalfHeight);
   let y = 0;
   const planes = modes.map((mode, index) => {
     if (index > 0) y += Math.max(
@@ -1411,7 +1463,7 @@ function explodedLayout(modes, depth, sunlightTop) {
   return {planes, top, bottom: (planes.at(-1)?.y ?? 0) + planeRadius + 48};
 }
 
-function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) {
+function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera, extent, labelX) {
   const pt = key => {
     const node = plan.querySelector('[data-map-layer="' + key + '"]');
     if (!node) return '';
@@ -1448,20 +1500,20 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
   const note = result?.unavailable ? '자료 없음' : mode === 'sunlight' ? sunlightDate : '';
   const categories = result?.bands ?? (mode === 'sunlight' ? sunlightBands : theme?.bands ?? []);
   const legend = categories.map(([label, color], index) =>
-    '<rect x="318" y="' + (index * 16 + 4) + '" width="9" height="8" fill="' + color + '"' +
-      colorAttributes(mode + '/' + label) + '/><text x="333" y="' + (index * 16 + 12) + '" font-size="11">' + label + '</text>').join('');
+    '<rect y="' + (index * 16 + 4) + '" width="9" height="8" fill="' + color + '"' +
+      colorAttributes(mode + '/' + label) + '/><text x="15" y="' + (index * 16 + 12) + '" font-size="11">' + label + '</text>').join('');
   const titleY = categories.length >= 6 ? -20 : -13;
   const labelScale = diagramTypography.legendSize / 100;
   return '<g class="exploded-plane" data-exploded-plane="' + mode + '" transform="translate(0 ' + y + ')" font-family="sans-serif" fill="#214e40">' +
-    '<ellipse rx="' + mapRadius + '" ry="' + (mapRadius * camera.depth) + '" cy="4" fill="#d2d8d5"/>' +
-    '<g transform="' + camera.transform + '"><circle r="' + mapRadius + '" fill="' + ink +
-    '" stroke="#aab7ad" stroke-width="1.2" data-color-fill="layer/background"/>' +
+    projectedMapBase(extent, camera, 4, '#d2d8d5') +
+    '<g transform="' + camera.transform + '">' + extentShapeMarkup(extent, ' fill="' + ink +
+    '" stroke="#aab7ad" stroke-width="1.2" data-color-fill="layer/background"') +
     '<g clip-path="url(#exploded-extent)">' + ground + '</g></g>' + solids +
     '<g transform="' + camera.transform + '"><g clip-path="url(#exploded-extent)">' + siteArea +
-    '</g>' + marker + '</g>' +
-    (mapGuideVisibility.legend ? '<g class="stack-plane-label" transform="translate(318 0) scale(' + labelScale + ') translate(-318 0)">' +
-      '<text x="318" y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
-      (note ? '<text x="318" y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g>' : '') + '</g>';
+    marker + '</g></g>' +
+    (mapGuideVisibility.legend ? '<g class="stack-plane-label" transform="translate(' + labelX + ' 0) scale(' + labelScale + ')">' +
+      '<text y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
+      (note ? '<text y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g>' : '') + '</g>';
 }
 
 const annotationKinds = {arrow: '화살표', circle: '원', rectangle: '사각형', text: '텍스트'};
@@ -2024,16 +2076,18 @@ function setupMapAnnotations(card, svg, scale, state) {
 function renderMapEditor(address, analysisData, landscape, parcels, radius, useOfficialBuildings) {
   const card = document.createElement('article');
   card.className = 'editor workspace-editor';
+  let mapExtent = currentMapExtent();
+  const mapSurfacePaint = ' fill="' + layerColorDefaults.background + '" stroke="#aab7ad" data-color-fill="layer/background"';
   card.innerHTML = `
     <section class="map-stage" aria-label="분석 지도">
-      <div class="editor-heading"><h2>대지분석 편집</h2><small>반경 ${radius.toLocaleString('ko-KR')} m</small></div>
+      <div class="editor-heading"><h2>대지분석 편집</h2><small data-map-dimensions>반경 ${radius.toLocaleString('ko-KR')} m</small></div>
       <div class="map-viewport">
         <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="${-minMapHalfWidth} ${mapFrameTop} ${minMapHalfWidth * 2} ${mapFrameBottom - mapFrameTop}" aria-label="대지분석 지도" tabindex="0">
           <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
-          <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
+          <defs><clipPath id="editor-extent">${extentShapeMarkup(mapExtent)}</clipPath></defs>
           <rect class="map-paper" x="${-minMapHalfWidth}" y="${mapFrameTop}" width="${minMapHalfWidth * 2}" height="${mapFrameBottom - mapFrameTop}" fill="#fff"/>
           <g class="map-plan">
-            <circle r="${mapRadius}" fill="${layerColorDefaults.background}" stroke="#aab7ad" data-color-fill="layer/background"/>
+            <g class="map-ground-shape">${extentShapeMarkup(mapExtent, mapSurfacePaint)}</g>
             <g clip-path="url(#editor-extent)">
               ${landscape}
               <g class="analysis-surface"></g>
@@ -2073,6 +2127,16 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         </details>
         <label class="analysis-date" hidden>분석 날짜 <input id="analysis-date" type="date" min="1900-01-01" max="2100-12-31" required></label>
         <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
+        <label for="map-shape">지도 모양</label>
+        <select id="map-shape">
+          <option value="circle">원형</option>
+          <option value="rectangle">사각형</option>
+        </select>
+        <div class="map-aspect-inputs" role="group" aria-label="가로세로 비율" hidden>
+          <label>가로 비율 <input type="number" data-map-aspect="width" step="any" required></label>
+          <span aria-hidden="true">:</span>
+          <label>세로 비율 <input type="number" data-map-aspect="height" step="any" required></label>
+        </div>
         <div class="map-view-controls" role="group" aria-label="지도 보기">
           <button type="button" data-map-view="plan" aria-pressed="true">2D 보기</button>
           <button type="button" data-map-view="axonometric" aria-pressed="false">3D 보기</button>
@@ -2250,6 +2314,14 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   const unitsPerMetre = mapRadius / radius;
   const annotations = setupMapAnnotations(card, svg, unitsPerMetre, annotationState);
   const plan = svg.querySelector('.map-plan');
+  const extentClip = svg.querySelector('#editor-extent');
+  const groundShape = plan.querySelector('.map-ground-shape');
+  const dimensions = card.querySelector('[data-map-dimensions]');
+  const shapeSelect = card.querySelector('#map-shape');
+  const aspectControls = card.querySelector('.map-aspect-inputs');
+  const aspectInputs = [...aspectControls.querySelectorAll('[data-map-aspect]')];
+  shapeSelect.value = mapShapeSettings.kind;
+  for (const input of aspectInputs) input.value = mapShapeSettings[input.dataset.mapAspect];
   const axonometric = svg.querySelector('.map-axonometric');
   const planButton = card.querySelector('[data-map-view="plan"]');
   const axonometricButton = card.querySelector('[data-map-view="axonometric"]');
@@ -2288,6 +2360,45 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   let axonometricBuildings;
   let stackRevision = 0;
   let stackReady = false;
+
+  function changeMapExtent() {
+    mapExtent = currentMapExtent();
+    extentClip.innerHTML = extentShapeMarkup(mapExtent);
+    groundShape.innerHTML = extentShapeMarkup(mapExtent, mapSurfacePaint);
+    applyMapColors(groundShape);
+    axonometricBuildings = undefined;
+    update();
+  }
+
+  shapeSelect.onchange = () => {
+    mapShapeSettings.kind = shapeSelect.value;
+    for (const input of aspectInputs) {
+      input.setCustomValidity('');
+      input.value = mapShapeSettings[input.dataset.mapAspect];
+    }
+    changeMapExtent();
+  };
+  function updateMapAspect() {
+    const [width, height] = aspectInputs.map(input => input.valueAsNumber);
+    const ratio = width / height;
+    const usableRatio = Number.isFinite(ratio) && Number.isFinite(1 / ratio);
+    for (const input of aspectInputs) {
+      const value = input.valueAsNumber;
+      input.setCustomValidity(value > 0 && (!Number.isFinite(width) || !Number.isFinite(height) || usableRatio)
+        ? '' : '0보다 큰 비율 값을 입력하세요.');
+    }
+    if (!(width > 0 && height > 0 && usableRatio)) return;
+    if (width === mapShapeSettings.width && height === mapShapeSettings.height) return;
+    Object.assign(mapShapeSettings, {width, height});
+    changeMapExtent();
+  }
+  for (const input of aspectInputs) {
+    input.oninput = updateMapAspect;
+    input.onchange = () => {
+      updateMapAspect();
+      input.reportValidity();
+    };
+  }
 
   planButton.onclick = () => {
     showAxonometric = false;
@@ -2744,31 +2855,36 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     if (modes.includes('parcels') && !parcels.layer) results.set('parcels', {unavailable: true});
     const camera = mapCamera(mapViewpoints.exploded);
     const solar = hasSunlight ? sunlightDiagram(analysisData.origin, sunlightDate, camera, sunlightDiagramVisibility) : null;
-    const {planes, top, bottom} = explodedLayout(modes, camera.depth, solar?.top ?? 0);
+    const projectedExtent = projectedMapExtent(mapExtent, camera);
+    const {planes, top, bottom} = explodedLayout(modes, projectedExtent.halfHeight, solar?.top ?? 0);
     if (modes.some(mode => explodedBuildingModes.has(mode))) {
-      axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
+      axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre, mapExtent);
     }
     const thematic = new Set(Object.keys(analysisLabels));
     const title = '<title>대지분석 분해도</title>';
     const markScale = diagramTypography.markSize / 100;
-    const left = mapGuideVisibility.legend ? -325 : -335;
+    const round = mapExtent === roundMapExtent;
+    const edge = round || solar ? mapRadius : Math.max(110, Math.ceil(projectedExtent.halfWidth));
+    const left = -edge - (mapGuideVisibility.legend ? 25 : 35);
+    const labelX = edge + 18;
     const width = mapGuideVisibility.legend
-      ? 830 + Math.max(0, Math.round(120 * (diagramTypography.legendSize / 100 - 1))) : 670;
+      ? 2 * edge + 230 + Math.max(0, Math.round(120 * (diagramTypography.legendSize / 100 - 1))) : 2 * edge + 70;
     const height = bottom - top;
     const right = left + width - mapFrameInset;
     const frame = '<rect class="stack-paper" x="' + left + '" y="' + top + '" width="' + width + '" height="' + height + '" fill="#fff"/>';
-    const guide = '<path d="M-205 0V' + planes.at(-1).y + 'M205 0V' + planes.at(-1).y +
+    const guideX = Math.min(205, projectedExtent.halfWidth * .68);
+    const guide = '<path d="M' + -guideX + ' 0V' + planes.at(-1).y + 'M' + guideX + ' 0V' + planes.at(-1).y +
       '" fill="none" stroke="#acb5af" stroke-width="1.2" stroke-dasharray="5 5"/>';
     const compass = mapGuideVisibility.north ? '<g class="stack-north" transform="translate(' +
       right + ' ' + (top + mapFrameInset + 13 * markScale) + ') scale(' + markScale +
       ')" fill="#214e40" color="#214e40" font-family="sans-serif">' + northArrowMarkup(camera) + '</g>' : '';
     const scale = mapGuideVisibility.scale ? '<g fill="#214e40" font-family="sans-serif">' +
-      scaleBar(radius, right, bottom - mapFrameInset - 4 * markScale, markScale) + '</g>' : '';
+      scaleBar(radius, right, bottom - mapFrameInset - 4 * markScale, markScale, projectedExtent.halfWidth) + '</g>' : '';
     explodedSvg.setAttribute('viewBox', [left, top, width, height].join(' '));
-    explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
+    explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent">' + extentShapeMarkup(mapExtent) + '</clipPath></defs>' +
       frame + guide + compass + planes.map(plane => explodedLayerMarkup(
         plane, plan, thematic.has(plane.mode) ? getTheme(plane.mode) : null,
-        results.get(plane.mode), axonometricBuildings, camera
+        results.get(plane.mode), axonometricBuildings, camera, mapExtent, labelX
       )).join('') + scale;
     if (solar?.markup) {
       const overlay = document.createElementNS(svgNamespace, 'g');
@@ -2793,7 +2909,20 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
 
   function update() {
     const showStack = showExploded;
+    const round = mapExtent === roundMapExtent;
+    aspectControls.hidden = round;
+    if (round) {
+      dimensions.textContent = '반경 ' + radius.toLocaleString('ko-KR') + ' m';
+    } else {
+      const metres = radius / mapRadius;
+      const describe = value => (2 * value * metres).toLocaleString('ko-KR', {maximumFractionDigits:1});
+      dimensions.textContent = '가로 ' + describe(mapExtent.halfWidth) + ' m × 세로 ' + describe(mapExtent.halfHeight) + ' m';
+    }
     siteAreaStatus.hidden = !editorVisibility.center;
+    if (parcels.siteRings.length) {
+      const isCut = parcels.siteRings.some(polygon => polygon.some(ring => ring.some(point => !extentContains(mapExtent, point))));
+      siteAreaStatus.textContent = isCut ? '필지 일부가 지도 범위를 벗어납니다. 분석 반경을 늘리면 전체 필지를 볼 수 있습니다.' : '';
+    }
     if (!showStack) drawAnalysisSurfaces();
     overlayControls.hidden = showStack;
     const show3D = showAxonometric;
@@ -2828,12 +2957,25 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         scaledLegendBox(legend.getBBox(), legendScale) : null;
       const lowerBox = mapGuideVisibility.legend && visibleLayerRows.length ?
         scaledLegendBox(layerLegend.getBBox(), legendScale) : null;
-      const upperY = mapFrameTop + mapFrameInset - (upperBox?.y ?? 0);
-      const lowerY = mapFrameBottom - mapFrameInset - (lowerBox ? lowerBox.y + lowerBox.height : 0);
+      const projected = projectedMapExtent(mapExtent, camera);
+      const cropped = !round && !solarIn3D;
+      const footprintTop = -projected.halfHeight - (show3D ? 135 : 0);
+      const footprintBottom = projected.halfHeight + (show3D ? 10 : 0);
+      let frameTop = cropped ? Math.floor(footprintTop - 32) : mapFrameTop;
+      let frameBottom = cropped ? Math.ceil(footprintBottom + 44) : mapFrameBottom;
+      const neededHeight = (upperBox?.height ?? 0) + (lowerBox?.height ?? 0) + 3 * mapFrameInset;
+      if (cropped && frameBottom - frameTop < neededHeight) {
+        const padding = Math.ceil((neededHeight - frameBottom + frameTop) / 2);
+        frameTop -= padding;
+        frameBottom += padding;
+      }
+      const bounds = cropped ? {halfWidth:projected.halfWidth, top:footprintTop, bottom:footprintBottom} : null;
+      const upperY = frameTop + mapFrameInset - (upperBox?.y ?? 0);
+      const lowerY = frameBottom - mapFrameInset - (lowerBox ? lowerBox.y + lowerBox.height : 0);
       const halfWidth = Math.ceil(Math.max(
-        minMapHalfWidth,
-        upperBox ? mapFrameInset + legendClearance(upperBox, upperY, contentInset) : 0,
-        lowerBox ? mapFrameInset + legendClearance(lowerBox, lowerY, contentInset) : 0
+        cropped ? Math.max(84, projected.halfWidth + 30) : minMapHalfWidth,
+        upperBox ? mapFrameInset + legendClearance(upperBox, upperY, contentInset, bounds) : 0,
+        lowerBox ? mapFrameInset + legendClearance(lowerBox, lowerY, contentInset, bounds) : 0
       ));
       const width = halfWidth * 2;
       const left = -halfWidth + mapFrameInset - contentInset;
@@ -2841,19 +2983,20 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       const combinedHeight = combined && mapGuideVisibility.legend
         ? layoutCombinedLegends(legend, width - 2 * mapFrameInset, legendScale) : 0;
       const legendX = combined ? -halfWidth + mapFrameInset : left;
-      const legendY = combined ? mapFrameBottom + 8 : upperY;
+      const legendY = combined ? frameBottom + 8 : upperY;
       legend.setAttribute('transform', 'translate(' + legendX + ' ' + legendY + ') scale(' + legendScale + ')');
       layerLegend.setAttribute('transform', 'translate(' + left + ' ' + lowerY + ') scale(' + legendScale + ')');
-      north.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameTop + mapFrameInset + 13 * markScale) +
+      north.setAttribute('transform', 'translate(' + right + ' ' + (frameTop + mapFrameInset + 13 * markScale) +
         ') scale(' + markScale + ')');
       north.innerHTML = northArrowMarkup(camera);
-      scalePosition.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameBottom - mapFrameInset - 4 * markScale) + ')');
-      scalePosition.innerHTML = scaleBar(radius, 0, 0, markScale);
+      scalePosition.setAttribute('transform', 'translate(' + right + ' ' + (frameBottom - mapFrameInset - 4 * markScale) + ')');
+      scalePosition.innerHTML = scaleBar(radius, 0, 0, markScale, projected.halfWidth);
       applyDiagramTypography(north);
       applyDiagramTypography(scalePosition);
-      const height = mapFrameBottom - mapFrameTop + (combinedHeight ? Math.ceil(combinedHeight + 18) : 0);
-      svg.setAttribute('viewBox', [-halfWidth, mapFrameTop, width, height].join(' '));
+      const height = frameBottom - frameTop + (combinedHeight ? Math.ceil(combinedHeight + 18) : 0);
+      svg.setAttribute('viewBox', [-halfWidth, frameTop, width, height].join(' '));
       paper.setAttribute('x', -halfWidth);
+      paper.setAttribute('y', frameTop);
       paper.setAttribute('width', width);
       paper.setAttribute('height', height);
     }
@@ -2868,8 +3011,8 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     axonometricButton.setAttribute('aria-pressed', show3D);
     axonometricNote.hidden = !show3D;
     if (show3D && card.isConnected) {
-      axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre);
-      updateAxonometricMap(axonometric, plan, buildingLayer, axonometricBuildings, camera);
+      axonometricBuildings ??= prepareAxonometricBuildings(analysisData.buildings, unitsPerMetre, mapExtent);
+      updateAxonometricMap(axonometric, plan, buildingLayer, axonometricBuildings, camera, mapExtent);
     } else {
       axonometric.replaceChildren();
     }
@@ -2925,7 +3068,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     try {
       if (format === 'dxf') {
         const visibleLayers = {...editorVisibility, parcels:parcelToggle.checked};
-        saveMapFile(mapDxf(analysisData.cad, visibleLayers, radius), prefix + '2D_CAD', format);
+        saveMapFile(mapDxf(analysisData.cad, visibleLayers, radius, mapExtent), prefix + '2D_CAD', format);
         status.textContent = '';
         return;
       }
@@ -2952,7 +3095,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         for (const mark of copy.querySelectorAll('[data-map-guide]')) {
           if (!mapGuideVisibility[mark.dataset.mapGuide]) mark.remove();
         }
-        if (activeModes.length === 1 && credits.length) {
+        if (mapExtent === roundMapExtent && activeModes.length === 1 && credits.length) {
           exportHeight = 690 + (credits.length - 1) * 14;
           creditY = 351;
         }
@@ -3106,10 +3249,25 @@ async function rasterizeOfficialBuildings(svg) {
   }
 }
 
-function clipCadSegment([x, y], [endX, endY]) {
+function clipCadSegment([x, y], [endX, endY], planes) {
   const dx = endX - x, dy = endY - y;
   const squaredLength = dx * dx + dy * dy;
   if (!squaredLength) return null;
+  if (planes) {
+    let from = 0, to = 1;
+    for (const [nx, ny, limit] of planes) {
+      const distance = nx * x + ny * y - limit;
+      const direction = nx * dx + ny * dy;
+      if (!direction) {
+        if (distance > 0) return null;
+        continue;
+      }
+      if (direction > 0) to = Math.min(to, -distance / direction);
+      else from = Math.max(from, -distance / direction);
+      if (from >= to) return null;
+    }
+    return [[x + dx * from, y + dy * from], [x + dx * to, y + dy * to]];
+  }
   const dot = x * dx + y * dy;
   const discriminant = dot * dot - squaredLength * (x * x + y * y - mapRadius * mapRadius);
   if (discriminant <= 0) return null;
@@ -3120,7 +3278,8 @@ function clipCadSegment([x, y], [endX, endY]) {
   return [[x + dx * from, y + dy * from], [x + dx * to, y + dy * to]];
 }
 
-function mapDxf(data, visibility, radius) {
+function mapDxf(data, visibility, radius, extent) {
+  const planes = extent === roundMapExtent ? null : rectanglePlanes(extent);
   const layers = [
     ['BUILDINGS_OSM', 8, 'buildings', data.osmBuildings, true],
     ['ROADS', 7, 'roads', data.roads.map(road => road.p), false],
@@ -3140,7 +3299,7 @@ function mapDxf(data, visibility, radius) {
   const xCoordinate = x => Number((x * metres).toFixed(4));
   const yCoordinate = y => xCoordinate(-y);
   const samePoint = ([x, y], [otherX, otherY]) => Math.hypot(x - otherX, y - otherY) < 1e-7;
-  const inside = ([x, y]) => Math.hypot(x, y) <= mapRadius + 1e-7;
+  const inside = point => extentContains(extent, point);
   const entity = (type, layer, subclass) =>
     add(0, type, 5, nextHandle(), 100, 'AcDbEntity', 8, layer, 100, subclass);
 
@@ -3161,7 +3320,7 @@ function mapDxf(data, visibility, radius) {
     const limit = closed ? points.length : points.length - 1;
     let visible = [];
     for (let index = 0; index < limit; index++) {
-      const segment = clipCadSegment(points[index], points[(index + 1) % points.length]);
+      const segment = clipCadSegment(points[index], points[(index + 1) % points.length], planes);
       if (!segment || (visible.length && !samePoint(visible.at(-1), segment[0]))) {
         polyline(layer, visible, false);
         visible = [];
@@ -3193,8 +3352,14 @@ function mapDxf(data, visibility, radius) {
   for (const [name, , , paths, closed] of layers) {
     for (const path of paths) outline(name, path, closed);
   }
-  entity('CIRCLE', 'ANALYSIS_LIMIT', 'AcDbCircle');
-  add(10, 0, 20, 0, 30, 0, 40, radius, 0, 'ENDSEC', 0, 'EOF');
+  if (planes) {
+    const {halfWidth:x, halfHeight:y} = extent;
+    polyline('ANALYSIS_LIMIT', [[-x, -y], [x, -y], [x, y], [-x, y]], true);
+  } else {
+    entity('CIRCLE', 'ANALYSIS_LIMIT', 'AcDbCircle');
+    add(10, 0, 20, 0, 30, 0, 40, radius);
+  }
+  add(0, 'ENDSEC', 0, 'EOF');
   return new Blob([lines.join('\r\n') + '\r\n'], {type:'application/dxf'});
 }
 
@@ -3244,10 +3409,8 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  const parcelPaths = parcelRings.map(footprintPath).join(' ');
  const site = findAddressParcel(parcelData?.features ?? [], origin);
  const siteRings = site.map(polygon => polygon.map(ring => ring.map(projectPoint)));
- const siteIsCut = siteRings.some(polygon => polygon.some(ring => ring.some(point => Math.hypot(...point) > mapRadius)));
  const siteStatus = parcelData
-  ? (siteRings.length ? (siteIsCut ? '분석 반경을 늘리면 필지 전체를 볼 수 있습니다.' : '') :
-    '검색한 주소 좌표에서 필지 하나를 확인하지 못했습니다.')
+  ? (siteRings.length ? '' : '검색한 주소 좌표에서 필지 하나를 확인하지 못했습니다.')
   : (parcelEndpoint ? '대지 위치에 해당하는 필지를 확인하는 중입니다…' :
     '필지 좌표 파일을 불러오면 대지 위치를 면으로 표시할 수 있습니다.');
  const parcels = {
@@ -3256,7 +3419,7 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
     '" fill="' + layerColorDefaults.center + '" fill-opacity=".28" fill-rule="evenodd" stroke="' +
     layerColorDefaults.center + '" stroke-width="2.1" stroke-linejoin="round"' +
     colorAttributes('layer/center', 'fill stroke') + '/>' : '',
-  siteStatus,
+  siteStatus, siteRings,
   credit: parcelPaths || siteRings.length ? parcelData.credit : ''
  };
  const editableLandscape = '<g data-map-layer="green" data-analysis-context="green">' + greenMarkup + '</g>' +
