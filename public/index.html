@@ -1,6 +1,6 @@
 <!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="parcel-api" content=""><title>대지 분석 다이어그램</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#172b26;font:16px/1.55 system-ui,sans-serif}main{max-width:1280px;margin:auto;padding:32px 5vw}header{border-bottom:1px solid #aab7ad;padding:0 0 16px;color:#326753;font-weight:700;letter-spacing:.06em}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.07em;margin:30px 0 4px}p{margin:0 0 16px}form{display:flex;gap:8px;margin-top:24px}input,button{font:inherit;border-radius:6px;padding:11px 15px;border:1px solid #a1b0a7}input{min-width:0;flex:1}button{background:#214e40;color:white;cursor:pointer}button:disabled{opacity:.55}#status{margin:12px 0 22px;color:#38574a}article{background:white;border:1px solid #becac0;padding:20px;border-radius:8px}article svg{width:100%;display:block}h2{margin:0;font-size:23px}small{color:#445e51}article button{background:white;color:#214e40;padding:5px 12px}footer{margin:18px 0;font-size:14px}a{color:inherit}@media(max-width:680px){main{padding:18px}form{flex-wrap:wrap}}
+*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#172b26;font:16px/1.55 system-ui,sans-serif}main{padding:16px clamp(12px,2vw,36px)}h1{margin:0;font-size:clamp(22px,2.3vw,34px);line-height:1.18;letter-spacing:-.055em}p{margin:0 0 16px}form{display:flex;gap:8px;margin:0}input,button{font:inherit;border-radius:6px;padding:11px 15px;border:1px solid #a1b0a7}input{min-width:0;flex:1}button{background:#214e40;color:white;cursor:pointer}button:disabled{opacity:.55}#status{margin:5px 0 0;color:#38574a;font-size:13px}#status:empty{display:none}article{background:white;border:1px solid #becac0;padding:20px;border-radius:8px}article svg{width:100%;display:block}h2{margin:0;font-size:23px}small{color:#445e51}article button{background:white;color:#214e40;padding:5px 12px}footer{margin:0;font-size:12px}a{color:inherit}
 
 .search-form{align-items:center;flex-wrap:wrap}
 .search-form>input{flex:1 1 230px}
@@ -108,13 +108,73 @@
 .parcel-settings label:not(.parcel-toggle){display:grid;gap:4px;font-size:14px}
 .parcel-settings-links{font-size:14px;margin:8px 0}
 #parcel-status{margin:6px 0 0}
-</style><main><header>SITE ANALYSIS DIAGRAM</header><h1>대지 분석 다이어그램</h1><p>지번 주소나 도로명 주소를 검색해 주변 건물과 도로를 확인하세요.</p>
+.workspace-toolbar{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px 28px;align-items:start;border-bottom:1px solid #becac0;padding-bottom:12px}
+.workspace-brand{align-self:center}
+.workspace-search,.workspace-body,#editor-host{min-width:0}
+.workspace-body{margin:12px 0}
+.workspace-body>.parcel-settings{width:min(100%,280px)}
+.workspace-empty{display:grid;place-items:center;min-height:180px;margin:0;padding:20px;text-align:center;color:#53675d;background:#fff;border:1px solid #becac0;border-radius:8px}
+.workspace-footer{display:flex;flex-wrap:wrap;gap:3px 15px;line-height:1.45;color:#445e51}
+.workspace-editor{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"map" "left" "right";gap:12px;padding:0;border:0;background:none}
+.editor-workspace-panel,.map-stage{min-width:0;background:#fff;border:1px solid #becac0;border-radius:8px;padding:12px}
+.editor-workspace-panel{min-height:0}
+.editor-panel-left{grid-area:left}
+.editor-panel-right{grid-area:right}
+.map-stage{grid-area:map;display:flex;flex-direction:column;gap:8px;padding:10px}
+.map-stage .editor-heading h2{font-size:17px}
+.map-viewport{min-height:0;min-width:0;overflow:hidden;border:1px solid #dce4de;border-radius:6px}
+.map-viewport .editor-map{border:0;border-radius:0}
+.editor-panel-heading{font-size:16px;line-height:1.35;margin:0 0 8px}
+.editor-workspace-panel .analysis-control{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:0}
+.editor-workspace-panel .analysis-control select{min-width:0;width:100%}
+.editor-workspace-panel .map-view-controls{display:grid;grid-template-columns:1fr 1fr 1.45fr;margin-top:3px}
+.editor-workspace-panel .map-view-controls button{padding:5px 2px;font-size:13px;white-space:nowrap}
+.editor-workspace-panel .viewpoint-controls label{width:100%}
+.editor-workspace-panel .viewpoint-controls input{flex:1;width:0}
+.editor-workspace-panel fieldset{min-width:0}
+.editor-workspace-panel select,.editor-workspace-panel input[type="file"],.editor-workspace-panel input[type="text"]{max-width:100%}
+.editor-workspace-panel .parcel-settings{padding:8px 10px;margin-bottom:0}
+.editor-workspace-panel .parcel-settings input[type="file"]{padding:4px;font-size:13px}
+.editor-workspace-panel .exploded-controls ol{padding-left:20px}
+.editor-workspace-panel .exploded-row span{flex-basis:100%}
+.editor-workspace-panel .editor-controls{margin-top:0}
+.editor-workspace-panel .editor-controls button{flex:1;white-space:nowrap}
+.workspace-search .search-results{max-height:min(32dvh,240px);overflow:auto;margin:5px 0 0}
+@media(min-width:700px) and (max-width:1079px){
+  .workspace-editor{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"map map" "left right"}
+}
+@media(min-width:1080px){
+  .workspace-editor{grid-template-columns:minmax(225px,19%) minmax(0,1fr) minmax(250px,22%);grid-template-areas:"left map right"}
+}
+@media(min-width:1080px) and (min-height:560px){
+  main{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:10px;padding-block:12px}
+  .workspace-body{display:flex;flex-direction:column;min-height:0;margin:0}
+  #editor-host{flex:1;min-height:0}
+  .workspace-editor{height:100%;min-height:0;grid-template-rows:minmax(0,1fr)}
+  .map-stage{min-height:0}
+  .editor-workspace-panel{overflow:auto;scrollbar-gutter:stable}
+  .map-viewport{flex:1}
+  .map-viewport .editor-map{width:100%;height:100%;max-width:none}
+}
+@media(max-width:699px){
+  .workspace-toolbar{grid-template-columns:minmax(0,1fr);gap:8px}
+  .workspace-search .search-form{gap:6px}
+  .workspace-search .search-form>input{flex-basis:100%}
+  .editor-panel-left,.editor-panel-right{padding:10px}
+}
+</style><main>
+<div class="workspace-toolbar">
+<header class="workspace-brand"><h1>대지 분석 다이어그램</h1></header>
+<div class="workspace-search">
 <form class="search-form">
   <input id="address" aria-label="지번 또는 도로명 주소" placeholder="지번 또는 도로명 주소" autocomplete="off" required>
   <label class="radius-field">반경 <input id="radius" type="number" min="1" step="1" value="300" required> m</label>
   <button>분석하기</button>
 </form><div id="status" role="status"></div>
 <ul class="search-results" id="address-results" aria-label="주소 검색 결과" hidden></ul>
+</div>
+</div>
+<div class="workspace-body">
 <details class="parcel-settings">
   <summary>필지 경계</summary>
   <p class="parcel-settings-links"><a href="https://www.data.go.kr/data/15123899/openapi.do" target="_blank" rel="noopener">국토교통부 연속지적도형정보</a></p>
@@ -122,8 +182,9 @@
   <label class="parcel-toggle"><input id="parcel-visible" type="checkbox" checked> 필지 경계 표시</label>
   <p id="parcel-status" role="status"><small>필지 경계는 참고용입니다.</small></p>
 </details>
-<div id="editor-host"></div>
-<footer>
+<div id="editor-host"><p class="workspace-empty">지번 주소나 도로명 주소를 입력하면 분석 지도가 여기에 표시됩니다.</p></div>
+</div>
+<footer class="workspace-footer">
   <div>강조된 대지는 검색한 주소 좌표를 포함하는 필지입니다. 필지 경계는 참고용입니다.</div>
   <div>주소 검색 · Esri</div>
   <div>도로·녹지·수공간 · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors (ODbL)</a></div>
@@ -143,6 +204,7 @@ const sampleMap = { query: sample, address: sample, origin: center, ways: origin
 let loadedMap = null;
 let displayedRadius = sampleRadius;
 let annotationState = {items: [], open: false, selected: null, nextId: 1};
+const parcelSettings = document.querySelector('.parcel-settings');
 const parcelFileInput = document.querySelector('#parcel-file');
 const parcelToggle = document.querySelector('#parcel-visible');
 const parcelStatus = document.querySelector('#parcel-status');
@@ -1875,186 +1937,197 @@ function setupMapAnnotations(card, svg, scale, state) {
 
 function renderMapEditor(address, analysisData, landscape, parcels, radius, useOfficialBuildings) {
   const card = document.createElement('article');
-  card.className = 'editor';
+  card.className = 'editor workspace-editor';
   card.innerHTML = `
-    <div class="editor-heading"><h2>대지분석 편집</h2><small>반경 ${radius.toLocaleString('ko-KR')} m</small></div>
-    <div class="editor-controls">
-      <label>파일 형식
-        <select data-export-format>
-          <option value="svg">SVG</option>
-          <option value="png">PNG</option>
-          <option value="pdf">PDF</option>
-          <option value="dxf">DXF (2D CAD)</option>
-        </select>
-      </label>
-      <button type="button" data-action="save">지도 저장</button>
-      <small data-cad-export-note hidden>DXF에는 켜진 기본 지도 레이어의 선과 경계만 미터 단위로 저장됩니다. 건물은 OpenStreetMap 자료를 사용합니다.</small>
-    </div>
-    <div class="analysis-control">
-      <label for="analysis-mode">분석 주제</label>
-      <select id="analysis-mode">${Object.entries(analysisLabels).map(([value, label]) =>
-        '<option value="' + value + '">' + label + '</option>').join('')}</select>
-      <label class="analysis-date" hidden>분석 날짜 <input id="analysis-date" type="date" min="1900-01-01" max="2100-12-31" required></label>
-      <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
-      <div class="map-view-controls" role="group" aria-label="지도 보기">
-        <button type="button" data-map-view="plan" aria-pressed="true">2D 보기</button>
-        <button type="button" data-map-view="axonometric" aria-pressed="false">3D 보기</button>
-        <button type="button" data-map-view="exploded" aria-pressed="false">분해도 보기</button>
+    <section class="map-stage" aria-label="분석 지도">
+      <div class="editor-heading"><h2>대지분석 편집</h2><small>반경 ${radius.toLocaleString('ko-KR')} m</small></div>
+      <div class="map-viewport">
+        <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="${-minMapHalfWidth} ${mapFrameTop} ${minMapHalfWidth * 2} ${mapFrameBottom - mapFrameTop}" aria-label="대지분석 지도" tabindex="0">
+          <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
+          <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
+          <rect class="map-paper" x="${-minMapHalfWidth}" y="${mapFrameTop}" width="${minMapHalfWidth * 2}" height="${mapFrameBottom - mapFrameTop}" fill="#fff"/>
+          <g class="map-plan">
+            <circle r="${mapRadius}" fill="${layerColorDefaults.background}" stroke="#aab7ad" data-color-fill="layer/background"/>
+            <g clip-path="url(#editor-extent)">
+              ${landscape}
+              <g class="analysis-surface"></g>
+              <g class="analysis-underlay" data-map-layer="buildings"></g>
+              <g data-map-layer="roads" data-analysis-context="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
+              <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
+              <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
+              <g class="analysis-points"></g>
+              <g data-map-layer="center">${parcels.siteMarkup}</g>
+            </g>
+          </g>
+          <g class="map-axonometric" display="none"></g>
+           <g class="sunlight-diagram" font-family="sans-serif"></g>
+           <g class="map-annotations"></g>
+          <g fill="#214e40" font-family="sans-serif">
+            <g class="map-north" data-map-guide="north" color="#214e40" aria-label="북쪽"></g>
+            <g class="analysis-legend" data-map-guide="legend"></g>
+            <g class="map-scale-position" data-map-guide="scale">${scaleBar(radius, 0, 0)}</g>
+            <g class="map-layer-legend" data-map-guide="legend">${mapLayerLegend(Boolean(parcels.layer), Boolean(parcels.siteMarkup))}</g>
+          </g>
+        </svg>
+        <svg class="editor-map editor-exploded" xmlns="http://www.w3.org/2000/svg" aria-label="대지분석 분해도" hidden></svg>
       </div>
-    </div>
-    <div class="viewpoint-controls" role="group" aria-label="지도 시점" hidden>
-      <label>회전 <input type="range" data-view-adjust="rotation" min="-180" max="180" step="1" value="0"> <output data-view-value="rotation">0°</output></label>
-      <label>기울기 <input type="range" data-view-adjust="tilt" min="15" max="55" step="1" value="35"> <output data-view-value="tilt">35°</output></label>
-    </div>
-    <fieldset class="sunlight-diagram-controls" hidden>
-      <legend>일조 표시</legend>
-      <label><input type="checkbox" data-sun-overlay="trajectory"> 태양 궤적</label>
-      <label><input type="checkbox" data-sun-overlay="hourly"> 시간별 태양</label>
-      <label><input type="checkbox" data-sun-overlay="azimuth"> 방위 눈금</label>
-    </fieldset>
-    <small class="axonometric-note" hidden>건물 높이는 층당 3m, 층수 정보가 없으면 6m로 추정합니다. 높이는 화면에 맞춰 줄어들 수 있습니다.</small>
-    <p class="analysis-caption" role="status" hidden></p>
-    <fieldset class="editor-layers">
-      <legend>지도 레이어</legend>
-      ${Object.entries(editorLayerLabels).map(([layer, label]) =>
-        '<label><input type="checkbox" data-layer-toggle="' + layer + '"> ' + label + '</label>').join('')}
-    </fieldset>
-    <fieldset class="editor-layers">
-      <legend>지도 표시 요소</legend>
-      <label><input type="checkbox" data-guide-toggle="legend"> 범례</label>
-      <label><input type="checkbox" data-guide-toggle="north"> 방위표</label>
-      <label><input type="checkbox" data-guide-toggle="scale"> 스케일바</label>
-    </fieldset>
-    <p class="editor-status" data-site-area-status role="status"></p>
-    <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
-      <summary>색상 설정</summary>
-      <small class="color-help">색을 선택하거나 HEX 코드를 입력하세요. 예: #2F6F59</small>
-      <fieldset>
-        <legend>지도 레이어 색상</legend>
-        <div class="color-options" data-layer-colors></div>
+    </section>
+    <section class="editor-workspace-panel editor-panel-left" aria-label="분석 및 보기">
+      <h2 class="editor-panel-heading">분석 및 보기</h2>
+      <div class="analysis-control">
+        <label for="analysis-mode">분석 주제</label>
+        <select id="analysis-mode">${Object.entries(analysisLabels).map(([value, label]) =>
+          '<option value="' + value + '">' + label + '</option>').join('')}</select>
+        <label class="analysis-date" hidden>분석 날짜 <input id="analysis-date" type="date" min="1900-01-01" max="2100-12-31" required></label>
+        <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
+        <div class="map-view-controls" role="group" aria-label="지도 보기">
+          <button type="button" data-map-view="plan" aria-pressed="true">2D 보기</button>
+          <button type="button" data-map-view="axonometric" aria-pressed="false">3D 보기</button>
+          <button type="button" data-map-view="exploded" aria-pressed="false">분해도 보기</button>
+        </div>
+      </div>
+      <div class="viewpoint-controls" role="group" aria-label="지도 시점" hidden>
+        <label>회전 <input type="range" data-view-adjust="rotation" min="-180" max="180" step="1" value="0"> <output data-view-value="rotation">0°</output></label>
+        <label>기울기 <input type="range" data-view-adjust="tilt" min="15" max="55" step="1" value="35"> <output data-view-value="tilt">35°</output></label>
+      </div>
+      <fieldset class="sunlight-diagram-controls" hidden>
+        <legend>일조 표시</legend>
+        <label><input type="checkbox" data-sun-overlay="trajectory"> 태양 궤적</label>
+        <label><input type="checkbox" data-sun-overlay="hourly"> 시간별 태양</label>
+        <label><input type="checkbox" data-sun-overlay="azimuth"> 방위 눈금</label>
       </fieldset>
-      <fieldset>
-        <legend>지도 기호 색상</legend>
-        <div class="color-options" data-mark-colors></div>
+      <small class="axonometric-note" hidden>건물 높이는 층당 3m, 층수 정보가 없으면 6m로 추정합니다. 높이는 화면에 맞춰 줄어들 수 있습니다.</small>
+      <p class="analysis-caption" role="status" hidden></p>
+      <fieldset class="editor-layers">
+        <legend>지도 레이어</legend>
+        ${Object.entries(editorLayerLabels).map(([layer, label]) =>
+          '<label><input type="checkbox" data-layer-toggle="' + layer + '"> ' + label + '</label>').join('')}
       </fieldset>
-      <fieldset data-theme-colors hidden>
-        <legend>분석 범례 색상</legend>
-        <div class="color-options"></div>
+      <fieldset class="editor-layers">
+        <legend>지도 표시 요소</legend>
+        <label><input type="checkbox" data-guide-toggle="legend"> 범례</label>
+        <label><input type="checkbox" data-guide-toggle="north"> 방위표</label>
+        <label><input type="checkbox" data-guide-toggle="scale"> 스케일바</label>
       </fieldset>
-      <button type="button" data-reset-colors>기본 색상으로</button>
-    </details>
-    <details class="typography-settings">
-      <summary>글자 설정</summary>
-      <div class="typography-controls">
-        <label>글꼴
-          <select data-diagram-font>
-            <option value="default">기본 글꼴</option>
-            <option value="malgun">맑은 고딕</option>
-            <option value="noto">Noto Sans KR</option>
-            <option value="serif">명조 계열</option>
-            <option value="mono">고정폭</option>
-            <option value="custom">직접 입력</option>
+      <p class="editor-status" data-site-area-status role="status"></p>
+      <section class="exploded-controls" aria-label="분해도 구성" hidden>
+        <div class="exploded-add">
+          <label for="exploded-choice">추가할 주제·레이어</label>
+          <select id="exploded-choice"></select>
+          <button type="button" data-add-plane>추가</button>
+        </div>
+        <p>목록 순서대로 위에서 아래로 쌓입니다.</p>
+        <ol data-plane-order></ol>
+        <p data-stack-status role="status"></p>
+      </section>
+      <div data-parcel-settings-slot></div>
+    </section>
+    <section class="editor-workspace-panel editor-panel-right" aria-label="편집 및 저장">
+      <h2 class="editor-panel-heading">편집 및 저장</h2>
+      <div class="editor-controls">
+        <label>파일 형식
+          <select data-export-format>
+            <option value="svg">SVG</option>
+            <option value="png">PNG</option>
+            <option value="pdf">PDF</option>
+            <option value="dxf">DXF (2D CAD)</option>
           </select>
         </label>
-        <label data-font-custom-label hidden>글꼴 이름
-          <input type="text" data-custom-font placeholder="예: Pretendard" maxlength="80" autocomplete="off">
-        </label>
-        <label>범례·주제 이름 크기 (%)
-          <input type="number" data-diagram-size="legendSize" min="75" max="125" step="1" value="100">
-        </label>
-        <label>북쪽 표시·스케일바 글자 크기 (%)
-          <input type="number" data-diagram-size="markSize" min="75" max="125" step="1" value="100">
-        </label>
+        <button type="button" data-action="save">지도 저장</button>
+        <small data-cad-export-note hidden>DXF에는 켜진 기본 지도 레이어의 선과 경계만 미터 단위로 저장됩니다. 건물은 OpenStreetMap 자료를 사용합니다.</small>
       </div>
-      <div class="color-option">
-        <span>다이어그램 글자색</span>
-        <input type="color" data-diagram-text-color aria-label="다이어그램 글자색 선택">
-        <input type="text" data-diagram-text-hex aria-label="다이어그램 글자색 HEX 코드" spellcheck="false" autocomplete="off">
-      </div>
-      <small>직접 입력한 글꼴은 기기에 설치되어 있어야 표시됩니다.</small>
-      <button type="button" data-reset-typography>기본 글자 설정으로</button>
-    </details>
-    <details class="annotation-settings"${annotationState.open ? ' open' : ''}>
-      <summary>지도에 도형·텍스트 추가</summary>
-      <p class="annotation-hint" data-annotation-hint>2D 지도에 배치한 도형과 텍스트는 SVG에 함께 저장됩니다.</p>
-      <fieldset data-annotation-controls aria-label="도형·텍스트 편집">
-        <div class="annotation-palette" data-annotation-palette role="group" aria-label="추가할 요소">
-          ${Object.entries(annotationKinds).map(([kind, label]) =>
-            '<button type="button" data-annotation-kind="' + kind + '" aria-pressed="false">' +
-            annotationPreview(kind) + '<span>' + label + '</span></button>').join('')}
-        </div>
-        <div class="annotation-row">
-          <label>회전 각도 (°)
-            <input type="number" min="-360" max="360" step="1" value="0" data-annotation-rotation required>
+      <p class="editor-status" role="status"></p>
+      <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
+        <summary>색상 설정</summary>
+        <small class="color-help">색을 선택하거나 HEX 코드를 입력하세요. 예: #2F6F59</small>
+        <fieldset>
+          <legend>지도 레이어 색상</legend>
+          <div class="color-options" data-layer-colors></div>
+        </fieldset>
+        <fieldset>
+          <legend>지도 기호 색상</legend>
+          <div class="color-options" data-mark-colors></div>
+        </fieldset>
+        <fieldset data-theme-colors hidden>
+          <legend>분석 범례 색상</legend>
+          <div class="color-options"></div>
+        </fieldset>
+        <button type="button" data-reset-colors>기본 색상으로</button>
+      </details>
+      <details class="typography-settings">
+        <summary>글자 설정</summary>
+        <div class="typography-controls">
+          <label>글꼴
+            <select data-diagram-font>
+              <option value="default">기본 글꼴</option>
+              <option value="malgun">맑은 고딕</option>
+              <option value="noto">Noto Sans KR</option>
+              <option value="serif">명조 계열</option>
+              <option value="mono">고정폭</option>
+              <option value="custom">직접 입력</option>
+            </select>
           </label>
-          <button type="button" data-annotation-turn="-90" aria-label="왼쪽으로 90도 회전">↶ 90°</button>
-          <button type="button" data-annotation-turn="90" aria-label="오른쪽으로 90도 회전">↷ 90°</button>
-          <button type="button" data-annotation-add>지도에 배치</button>
-          <button type="button" data-annotation-cancel hidden>취소</button>
-        </div>
-        <div class="annotation-row">
-          <label>편집할 요소 <select data-annotation-list></select></label>
-          <label>분해도 표시 층 <select data-annotation-plane></select></label>
-          <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
-          <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
-          <label data-annotation-size-label>크기 <input type="number" min="8" step="any" value="20" data-annotation-size required></label>
-          <label data-annotation-stroke-label>선 두께
-            <input type="number" min="0.1" step="any" value="2.5" data-annotation-stroke required>
+          <label data-font-custom-label hidden>글꼴 이름
+            <input type="text" data-custom-font placeholder="예: Pretendard" maxlength="80" autocomplete="off">
           </label>
-          <button type="button" data-annotation-remove disabled>삭제</button>
-        </div>
-        <div class="annotation-row" data-annotation-shape-controls hidden>
-          <label>가로 <input type="number" min="1" step="any" value="20" data-annotation-width required></label>
-          <label>세로 <input type="number" min="1" step="any" value="20" data-annotation-height required></label>
-          <label class="annotation-fill-toggle"><input type="checkbox" data-annotation-fill-enabled> 채우기</label>
-          <label>채우기 색 <input type="color" value="#b83f32" data-annotation-fill-color></label>
-          <label>채우기 투명도 (%)
-            <input type="number" min="0" max="100" step="any" value="65" data-annotation-transparency required>
+          <label>범례·주제 이름 크기 (%)
+            <input type="number" data-diagram-size="legendSize" min="75" max="125" step="1" value="100">
+          </label>
+          <label>북쪽 표시·스케일바 글자 크기 (%)
+            <input type="number" data-diagram-size="markSize" min="75" max="125" step="1" value="100">
           </label>
         </div>
-      </fieldset>
-      <p class="annotation-status" data-annotation-status role="status"></p>
-    </details>
-    <section class="exploded-controls" aria-label="분해도 구성" hidden>
-      <div class="exploded-add">
-        <label for="exploded-choice">추가할 주제·레이어</label>
-        <select id="exploded-choice"></select>
-        <button type="button" data-add-plane>추가</button>
-      </div>
-      <p>목록 순서대로 위에서 아래로 쌓입니다.</p>
-      <ol data-plane-order></ol>
-      <p data-stack-status role="status"></p>
-    </section>
-    <p class="editor-status" role="status"></p>
-    <svg class="editor-map" xmlns="http://www.w3.org/2000/svg" viewBox="${-minMapHalfWidth} ${mapFrameTop} ${minMapHalfWidth * 2} ${mapFrameBottom - mapFrameTop}" aria-label="대지분석 지도" tabindex="0">
-      <title>대지 경계와 주변 건물·도로·녹지·수공간</title>
-      <defs><clipPath id="editor-extent"><circle r="300"/></clipPath></defs>
-      <rect class="map-paper" x="${-minMapHalfWidth}" y="${mapFrameTop}" width="${minMapHalfWidth * 2}" height="${mapFrameBottom - mapFrameTop}" fill="#fff"/>
-      <g class="map-plan">
-        <circle r="${mapRadius}" fill="${layerColorDefaults.background}" stroke="#aab7ad" data-color-fill="layer/background"/>
-        <g clip-path="url(#editor-extent)">
-          ${landscape}
-          <g class="analysis-surface"></g>
-          <g class="analysis-underlay" data-map-layer="buildings"></g>
-          <g data-map-layer="roads" data-analysis-context="roads" class="editor-roads" fill="none" stroke-linecap="round" stroke-linejoin="round"></g>
-          <g class="editor-buildings" data-map-layer="buildings" data-analysis-context="buildings"></g>
-          <g data-map-layer="parcels" data-analysis-context="parcels">${parcels.layer}</g>
-          <g class="analysis-points"></g>
-          <g data-map-layer="center">${parcels.siteMarkup}</g>
-        </g>
-      </g>
-      <g class="map-axonometric" display="none"></g>
-       <g class="sunlight-diagram" font-family="sans-serif"></g>
-       <g class="map-annotations"></g>
-      <g fill="#214e40" font-family="sans-serif">
-        <g class="map-north" data-map-guide="north" color="#214e40" aria-label="북쪽"></g>
-        <g class="analysis-legend" data-map-guide="legend"></g>
-        <g class="map-scale-position" data-map-guide="scale">${scaleBar(radius, 0, 0)}</g>
-        <g class="map-layer-legend" data-map-guide="legend">${mapLayerLegend(Boolean(parcels.layer), Boolean(parcels.siteMarkup))}</g>
-      </g>
-    </svg>
-    <svg class="editor-map editor-exploded" xmlns="http://www.w3.org/2000/svg" aria-label="대지분석 분해도" hidden></svg>
-    <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치는 검색한 주소 좌표가 속한 필지의 면과 외곽선으로 표시합니다.</details>`;
+        <div class="color-option">
+          <span>다이어그램 글자색</span>
+          <input type="color" data-diagram-text-color aria-label="다이어그램 글자색 선택">
+          <input type="text" data-diagram-text-hex aria-label="다이어그램 글자색 HEX 코드" spellcheck="false" autocomplete="off">
+        </div>
+        <small>직접 입력한 글꼴은 기기에 설치되어 있어야 표시됩니다.</small>
+        <button type="button" data-reset-typography>기본 글자 설정으로</button>
+      </details>
+      <details class="annotation-settings"${annotationState.open ? ' open' : ''}>
+        <summary>지도에 도형·텍스트 추가</summary>
+        <p class="annotation-hint" data-annotation-hint>2D 지도에 배치한 도형과 텍스트는 SVG에 함께 저장됩니다.</p>
+        <fieldset data-annotation-controls aria-label="도형·텍스트 편집">
+          <div class="annotation-palette" data-annotation-palette role="group" aria-label="추가할 요소">
+            ${Object.entries(annotationKinds).map(([kind, label]) =>
+              '<button type="button" data-annotation-kind="' + kind + '" aria-pressed="false">' +
+              annotationPreview(kind) + '<span>' + label + '</span></button>').join('')}
+          </div>
+          <div class="annotation-row">
+            <label>회전 각도 (°)
+              <input type="number" min="-360" max="360" step="1" value="0" data-annotation-rotation required>
+            </label>
+            <button type="button" data-annotation-turn="-90" aria-label="왼쪽으로 90도 회전">↶ 90°</button>
+            <button type="button" data-annotation-turn="90" aria-label="오른쪽으로 90도 회전">↷ 90°</button>
+            <button type="button" data-annotation-add>지도에 배치</button>
+            <button type="button" data-annotation-cancel hidden>취소</button>
+          </div>
+          <div class="annotation-row">
+            <label>편집할 요소 <select data-annotation-list></select></label>
+            <label>분해도 표시 층 <select data-annotation-plane></select></label>
+            <label data-annotation-text-label hidden>내용 <input type="text" maxlength="80" data-annotation-text placeholder="예: 주출입구"></label>
+            <label>색상 <input type="color" value="#b83f32" data-annotation-color></label>
+            <label data-annotation-size-label>크기 <input type="number" min="8" step="any" value="20" data-annotation-size required></label>
+            <label data-annotation-stroke-label>선 두께
+              <input type="number" min="0.1" step="any" value="2.5" data-annotation-stroke required>
+            </label>
+            <button type="button" data-annotation-remove disabled>삭제</button>
+          </div>
+          <div class="annotation-row" data-annotation-shape-controls hidden>
+            <label>가로 <input type="number" min="1" step="any" value="20" data-annotation-width required></label>
+            <label>세로 <input type="number" min="1" step="any" value="20" data-annotation-height required></label>
+            <label class="annotation-fill-toggle"><input type="checkbox" data-annotation-fill-enabled> 채우기</label>
+            <label>채우기 색 <input type="color" value="#b83f32" data-annotation-fill-color></label>
+            <label>채우기 투명도 (%)
+              <input type="number" min="0" max="100" step="any" value="65" data-annotation-transparency required>
+            </label>
+          </div>
+        </fieldset>
+        <p class="annotation-status" data-annotation-status role="status"></p>
+      </details>
+      <details><summary>지도 기호</summary>수공간의 면은 호수·저수지·하천 수면, 선은 지표 하천 경로입니다. 지하·복개·간헐 수로는 표시하지 않습니다. 대지 위치는 검색한 주소 좌표가 속한 필지의 면과 외곽선으로 표시합니다.</details>
+    </section>`;
 
   const svg = card.querySelector('svg.editor-map:not(.editor-exploded)');
   const roadLayer = svg.querySelector('.editor-roads');
@@ -2676,8 +2749,14 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     }
   };
 
-  editorHost.append(card);
+  const previousPanels = editorHost.querySelectorAll('.editor-workspace-panel');
+  const scrollPositions = Array.from(previousPanels, panel => panel.scrollTop);
+  card.querySelector('[data-parcel-settings-slot]').append(parcelSettings);
+  editorHost.replaceChildren(card);
   update();
+  card.querySelectorAll('.editor-workspace-panel').forEach((panel, index) => {
+    panel.scrollTop = scrollPositions[index] ?? 0;
+  });
 }
 
 function appendMapCredits(copy, credits, x, y) {
@@ -2894,7 +2973,6 @@ function mapDxf(data, visibility, radius) {
 
 function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,publicPlaces,trees = [],source}, radius){
  displayedRadius = radius;
- editorHost.replaceChildren();
  const unitsPerMetre = mapRadius / radius;
  const projectPoint = point => {
   const [x, y] = local(point, origin);
