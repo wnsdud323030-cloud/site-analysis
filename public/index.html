@@ -419,6 +419,7 @@ const diagramFontOptions = {
 };
 const defaultDiagramTypography = {font:'default', customFont:'', legendSize:100, markSize:100, textColor:null};
 const diagramTypography = {...defaultDiagramTypography};
+const mapGuideVisibility = {legend:true, north:true, scale:true};
 const diagramDefaultTextColor = '#214e40';
 const originalDiagramTextFill = new WeakMap();
 
@@ -1291,7 +1292,7 @@ function explodedLayout(modes, depth, sunlightTop) {
   let y = 0;
   const planes = modes.map((mode, index) => {
     if (index > 0) y += Math.max(
-      Math.ceil(154 * diagramTypography.legendSize / 100 + 26),
+      mapGuideVisibility.legend ? Math.ceil(154 * diagramTypography.legendSize / 100 + 26) : 0,
       planeRadius * 2 + (explodedBuildingModes.has(mode) ? 90 : 18),
       mode === 'sunlight' ? planeRadius - sunlightTop + 24 : 0
     );
@@ -1349,9 +1350,9 @@ function explodedLayerMarkup({mode, y}, plan, theme, result, buildings, camera) 
     '<g clip-path="url(#exploded-extent)">' + ground + '</g></g>' + solids +
     '<g transform="' + camera.transform + '"><g clip-path="url(#exploded-extent)">' + siteArea +
     '</g>' + marker + '</g>' +
-    '<g class="stack-plane-label" transform="translate(318 0) scale(' + labelScale + ') translate(-318 0)">' +
-    '<text x="318" y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
-    (note ? '<text x="318" y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g></g>';
+    (mapGuideVisibility.legend ? '<g class="stack-plane-label" transform="translate(318 0) scale(' + labelScale + ') translate(-318 0)">' +
+      '<text x="318" y="' + titleY + '" font-size="15" font-weight="bold">' + explodedLayerLabels[mode] + '</text>' +
+      (note ? '<text x="318" y="-1" font-size="10">' + note + '</text>' : '') + legend + '</g>' : '') + '</g>';
 }
 
 const annotationKinds = {arrow: '화살표', circle: '원', rectangle: '사각형', text: '텍스트'};
@@ -1918,6 +1919,12 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       ${Object.entries(editorLayerLabels).map(([layer, label]) =>
         '<label><input type="checkbox" data-layer-toggle="' + layer + '"> ' + label + '</label>').join('')}
     </fieldset>
+    <fieldset class="editor-layers">
+      <legend>지도 표시 요소</legend>
+      <label><input type="checkbox" data-guide-toggle="legend"> 범례</label>
+      <label><input type="checkbox" data-guide-toggle="north"> 방위표</label>
+      <label><input type="checkbox" data-guide-toggle="scale"> 스케일바</label>
+    </fieldset>
     <p class="editor-status" data-site-area-status role="status"></p>
     <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
       <summary>색상 설정</summary>
@@ -2040,10 +2047,10 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
        <g class="sunlight-diagram" font-family="sans-serif"></g>
        <g class="map-annotations"></g>
       <g fill="#214e40" font-family="sans-serif">
-        <g class="map-north" color="#214e40" aria-label="북쪽"></g>
-        <g class="analysis-legend"></g>
-        <g class="map-scale-position">${scaleBar(radius, 0, 0)}</g>
-        <g class="map-layer-legend">${mapLayerLegend(Boolean(parcels.layer), Boolean(parcels.siteMarkup))}</g>
+        <g class="map-north" data-map-guide="north" color="#214e40" aria-label="북쪽"></g>
+        <g class="analysis-legend" data-map-guide="legend"></g>
+        <g class="map-scale-position" data-map-guide="scale">${scaleBar(radius, 0, 0)}</g>
+        <g class="map-layer-legend" data-map-guide="legend">${mapLayerLegend(Boolean(parcels.layer), Boolean(parcels.siteMarkup))}</g>
       </g>
     </svg>
     <svg class="editor-map editor-exploded" xmlns="http://www.w3.org/2000/svg" aria-label="대지분석 분해도" hidden></svg>
@@ -2142,6 +2149,14 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   const paper = svg.querySelector('.map-paper');
   const north = svg.querySelector('.map-north');
   const scalePosition = svg.querySelector('.map-scale-position');
+  for (const toggle of card.querySelectorAll('[data-guide-toggle]')) {
+    const key = toggle.dataset.guideToggle;
+    toggle.checked = mapGuideVisibility[key];
+    toggle.onchange = () => {
+      mapGuideVisibility[key] = toggle.checked;
+      update();
+    };
+  }
   const typography = card.querySelector('.typography-settings');
   const fontSelect = typography.querySelector('[data-diagram-font]');
   const customFont = typography.querySelector('[data-custom-font]');
@@ -2462,15 +2477,19 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     const thematic = new Set(Object.keys(analysisLabels));
     const title = '<title>대지분석 분해도</title>';
     const markScale = diagramTypography.markSize / 100;
-    const left = -325, width = 830 + Math.max(0, Math.round(120 * (diagramTypography.legendSize / 100 - 1))), height = bottom - top;
+    const left = mapGuideVisibility.legend ? -325 : -335;
+    const width = mapGuideVisibility.legend
+      ? 830 + Math.max(0, Math.round(120 * (diagramTypography.legendSize / 100 - 1))) : 670;
+    const height = bottom - top;
     const right = left + width - mapFrameInset;
     const frame = '<rect class="stack-paper" x="' + left + '" y="' + top + '" width="' + width + '" height="' + height + '" fill="#fff"/>';
     const guide = '<path d="M-205 0V' + planes.at(-1).y + 'M205 0V' + planes.at(-1).y +
       '" fill="none" stroke="#acb5af" stroke-width="1.2" stroke-dasharray="5 5"/>';
-    const compass = '<g class="stack-north" transform="translate(' + right + ' ' + (top + mapFrameInset + 13 * markScale) +
-      ') scale(' + markScale + ')" fill="#214e40" color="#214e40" font-family="sans-serif">' + northArrowMarkup(camera) + '</g>';
-    const scale = '<g fill="#214e40" font-family="sans-serif">' +
-      scaleBar(radius, right, bottom - mapFrameInset - 4 * markScale, markScale) + '</g>';
+    const compass = mapGuideVisibility.north ? '<g class="stack-north" transform="translate(' +
+      right + ' ' + (top + mapFrameInset + 13 * markScale) + ') scale(' + markScale +
+      ')" fill="#214e40" color="#214e40" font-family="sans-serif">' + northArrowMarkup(camera) + '</g>' : '';
+    const scale = mapGuideVisibility.scale ? '<g fill="#214e40" font-family="sans-serif">' +
+      scaleBar(radius, right, bottom - mapFrameInset - 4 * markScale, markScale) + '</g>' : '';
     explodedSvg.setAttribute('viewBox', [left, top, width, height].join(' '));
     explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
       frame + guide + compass + planes.map(plane => explodedLayerMarkup(
@@ -2525,16 +2544,20 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     }
     svg.toggleAttribute('hidden', showStack);
     const visibleLayerRows = Array.from(layerLegend.querySelectorAll('[data-map-layer]:not([display="none"]):not([visibility="hidden"])'));
-    layerLegend.style.display = visibleLayerRows.length ? '' : 'none';
+    legend.style.display = mapGuideVisibility.legend ? '' : 'none';
+    layerLegend.style.display = mapGuideVisibility.legend && visibleLayerRows.length ? '' : 'none';
+    north.style.display = mapGuideVisibility.north ? '' : 'none';
+    scalePosition.style.display = mapGuideVisibility.scale ? '' : 'none';
     visibleLayerRows.forEach((row, index) => row.setAttribute('transform', 'translate(0 ' + (33 + index * 17) + ')'));
     if (svg.isConnected && !showStack) {
       const legendScale = diagramTypography.legendSize / 100;
       const markScale = diagramTypography.markSize / 100;
       const contentInset = legendContentInset * legendScale;
       applyDiagramTypography(svg);
-      const upperBox = legend.childElementCount && legend.getAttribute('display') !== 'none' ?
+      const upperBox = mapGuideVisibility.legend && legend.childElementCount && legend.getAttribute('display') !== 'none' ?
         scaledLegendBox(legend.getBBox(), legendScale) : null;
-      const lowerBox = visibleLayerRows.length ? scaledLegendBox(layerLegend.getBBox(), legendScale) : null;
+      const lowerBox = mapGuideVisibility.legend && visibleLayerRows.length ?
+        scaledLegendBox(layerLegend.getBBox(), legendScale) : null;
       const upperY = mapFrameTop + mapFrameInset - (upperBox?.y ?? 0);
       const lowerY = mapFrameBottom - mapFrameInset - (lowerBox ? lowerBox.y + lowerBox.height : 0);
       const halfWidth = Math.ceil(Math.max(
@@ -2629,6 +2652,9 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       if (!exploded) {
         copy.querySelector(savedIn3D ? '.map-plan' : '.map-axonometric').remove();
         for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
+        for (const mark of copy.querySelectorAll('[data-map-guide]')) {
+          if (!mapGuideVisibility[mark.dataset.mapGuide]) mark.remove();
+        }
         exportHeight = 690 + (credits.length - 1) * 14;
         creditY = 351;
         const label = selectedAnalysis === 'base' ? '대지분석' : analysisLabels[selectedAnalysis];
