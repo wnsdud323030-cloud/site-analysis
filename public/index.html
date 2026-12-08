@@ -1596,10 +1596,10 @@ function setupMapAnnotations(card, svg, scale, state) {
   const layer = svg.querySelector('.map-annotations');
   const palette = Array.from(panel.querySelectorAll('[data-annotation-kind]'));
   const elements = Object.fromEntries(
-    ['list', 'text', 'text-label', 'color', 'size', 'size-label', 'width', 'height', 'shape-controls', 'fill-enabled', 'fill-color', 'transparency', 'stroke', 'stroke-label', 'rotation', 'plane', 'add', 'remove', 'cancel', 'status']
+    ['list', 'text', 'text-label', 'color', 'size', 'size-label', 'width', 'height', 'shape-controls', 'fill-enabled', 'fill-color', 'transparency', 'stroke', 'stroke-label', 'rotation', 'plane', 'remove', 'cancel', 'status']
       .map(name => [name, panel.querySelector('[data-annotation-' + name + ']')])
   );
-  const {list, text, color, size, width, height, stroke, rotation, plane, add, remove, cancel, status, transparency,
+  const {list, text, color, size, width, height, stroke, rotation, plane, remove, cancel, status, transparency,
     'fill-enabled':fillEnabled, 'fill-color':fillColor} = elements;
   let kind = state.items.find(item => item.id === state.selected)?.kind ?? 'arrow';
   let drag = null;
@@ -1691,8 +1691,13 @@ function setupMapAnnotations(card, svg, scale, state) {
     updatePlaneChoices('');
     select(null);
     text.value = '';
-    if (kind === 'text') text.focus();
-    else add.click();
+    if (kind === 'text') {
+      setAction('add', '글을 입력한 뒤 지도에서 놓을 위치를 클릭하세요.');
+      text.focus();
+    } else {
+      setAction('add', kind === 'arrow' ? '지도에서 화살표의 시작점을 클릭하세요.' : '지도에서 놓을 위치를 클릭하세요.');
+      svg.focus({preventScroll:true});
+    }
   };
   const validNumber = input => input.validity.valid && Number.isFinite(input.valueAsNumber);
   const validateDimensions = () => {
@@ -1731,17 +1736,6 @@ function setupMapAnnotations(card, svg, scale, state) {
     const angle = readRotation() + Number(button.dataset.annotationTurn);
     rotation.value = ((angle + 540) % 360) - 180;
     rotation.oninput();
-  };
-  add.onclick = () => {
-    if (kind === 'text' && !text.value.trim()) {
-      status.textContent = '지도에 넣을 글을 입력하세요.';
-      text.focus();
-      return;
-    }
-    if (!validateDimensions()) return;
-    select(null);
-    setAction('add', kind === 'arrow' ? '지도에서 화살표의 시작점을 클릭하세요.' : '지도에서 놓을 위치를 클릭하세요.');
-    svg.focus({preventScroll:true});
   };
   const mapPoint = event => {
     const matrix = svg.getScreenCTM();
@@ -1899,22 +1893,31 @@ function setupMapAnnotations(card, svg, scale, state) {
   };
   svg.addEventListener('pointercancel', cancelPointer);
   svg.addEventListener('lostpointercapture', cancelPointer);
+  const removeSelected = () => {
+    const index = state.items.findIndex(item => item.id === state.selected);
+    if (index < 0) return;
+    state.items.splice(index, 1);
+    select(null);
+    refreshList();
+    status.textContent = '선택한 요소를 삭제했습니다.';
+  };
   svg.addEventListener('keydown', event => {
+    const item = selected();
+    if (!editable || action || drag || !item || event.isComposing) return;
+    if (event.key === 'Delete') {
+      event.preventDefault();
+      removeSelected();
+      return;
+    }
     const offsets = {ArrowLeft:[-1, 0], ArrowRight:[1, 0], ArrowUp:[0, -1], ArrowDown:[0, 1]};
     const direction = offsets[event.key];
-    const item = selected();
-    if (!editable || action || drag || !item || !direction) return;
+    if (!direction) return;
     event.preventDefault();
     const [dx, dy] = direction.map(value => value * (event.shiftKey ? 10 : 2) / scale);
     translate(item, translation(item, dx, dy));
     redraw();
   });
-  remove.onclick = () => {
-    state.items.splice(state.items.indexOf(selected()), 1);
-    select(null);
-    refreshList();
-    status.textContent = '선택한 요소를 삭제했습니다.';
-  };
+  remove.onclick = removeSelected;
   cancel.onclick = () => setAction(null);
   card.addEventListener('keydown', event => {
     if (event.key === 'Escape' && (action || drag)) {
@@ -1935,7 +1938,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       camera = viewCamera;
       controls.disabled = !canEdit;
       hint.textContent = canEdit
-        ? '요소를 선택한 뒤 네모 손잡이로 크기를 조절하고, 둥근 손잡이로 회전하세요.'
+        ? '추가할 요소를 고른 뒤 지도를 클릭하세요. 지도에서 요소를 선택하고 Delete 키로 삭제할 수 있습니다. 네모 손잡이는 크기, 둥근 손잡이는 회전을 조절합니다.'
         : '도형과 텍스트는 2D 보기에서 편집할 수 있습니다.';
       if (!canEdit) setAction(null);
       redraw();
@@ -1976,6 +1979,7 @@ function setupMapAnnotations(card, svg, scale, state) {
       state.items.push(item);
       refreshList();
       select(item);
+      svg.focus({preventScroll:true});
       status.textContent = annotationKinds[item.kind] + ' 요소를 추가했습니다.';
     }
   };
@@ -2158,7 +2162,6 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
             </label>
             <button type="button" data-annotation-turn="-90" aria-label="왼쪽으로 90도 회전">↶ 90°</button>
             <button type="button" data-annotation-turn="90" aria-label="오른쪽으로 90도 회전">↷ 90°</button>
-            <button type="button" data-annotation-add>지도에 배치</button>
             <button type="button" data-annotation-cancel hidden>취소</button>
           </div>
           <div class="annotation-row">
