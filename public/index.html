@@ -145,6 +145,13 @@
 .export-credit-controls input{flex:none;accent-color:#214e40}
 .export-credit-controls button{justify-self:start}
 .workspace-search .search-results{max-height:min(32dvh,240px);overflow:auto;margin:5px 0 0}
+.analysis-overlays{padding:7px 9px;border:1px solid #becac0;border-radius:6px}
+.analysis-overlays summary{cursor:pointer;font-weight:600}
+.analysis-overlays[hidden]{display:none}
+.analysis-overlay-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:5px 8px;margin-top:8px}
+.editor-workspace-panel .analysis-overlay-options label{display:flex;align-items:center;gap:5px;font-size:13px;white-space:nowrap;cursor:pointer}
+.analysis-overlay-options input,.analysis-context-option input{flex:none;accent-color:#214e40}
+.analysis-caption{white-space:pre-line}
 @media(min-width:700px) and (max-width:1079px){
   .workspace-editor{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"map map" "left right"}
 }
@@ -353,6 +360,8 @@ const analysisLabels = {
   nature: '자연환경'
 };
 let selectedAnalysis = 'base';
+const overlaidAnalyses = new Set();
+let overlayControlsOpen = false;
 let showAxonometric = false;
 let simplifyAnalysisContext = true;
 let colorSettingsOpen = false;
@@ -371,8 +380,18 @@ const analysisContext = {
   satellite:  { buildings:0, roads:0, parcels:0, green:0, water:0 }
 };
 
-function applyAnalysisContext(svg, mode, simplified) {
-  const profile = simplified ? analysisContext[mode] : null;
+function applyAnalysisContext(svg, modes, simplified) {
+  let profile = null;
+  if (simplified && modes.some(mode => mode !== 'base')) {
+    profile = {};
+    for (const mode of modes) {
+      for (const [layer, opacity] of Object.entries(analysisContext[mode] ?? {})) {
+        profile[layer] = Math.min(profile[layer] ?? 1, opacity);
+      }
+    }
+    if (modes.includes('levels') || modes.includes('facilities')) delete profile.buildings;
+    if (modes.includes('roads')) delete profile.roads;
+  }
   for (const node of svg.querySelectorAll('[data-analysis-context]')) {
     const opacity = profile?.[node.getAttribute('data-analysis-context')];
     if (opacity === undefined) node.removeAttribute('opacity');
@@ -520,6 +539,22 @@ function legendClearance(box, offsetY, contentInset) {
   const clearRadius = mapRadius + 6;
   if (nearestY >= clearRadius) return 0;
   return Math.sqrt(clearRadius ** 2 - nearestY ** 2) + box.x + box.width - contentInset;
+}
+
+function layoutCombinedLegends(legend, width, scale) {
+  const available = width / scale;
+  let x = 0, y = 0, rowHeight = 0;
+  for (const group of legend.querySelectorAll('[data-combined-legend]:not([display="none"])')) {
+    const box = group.getBBox();
+    if (x && x + box.width > available) {
+      y += rowHeight + 16;
+      x = rowHeight = 0;
+    }
+    group.setAttribute('transform', 'translate(' + (x - box.x) + ' ' + (y - box.y) + ')');
+    x += box.width + 24;
+    rowHeight = Math.max(rowHeight, box.height);
+  }
+  return (y + rowHeight) * scale;
 }
 
 function analysisLegend(mode, title, bands, source = '') {
@@ -1271,7 +1306,7 @@ function darkerMapColor(color, light) {
     Math.round(parseInt(channel, 16) * light).toString(16).padStart(2, '0')).join('');
 }
 
-function axonometricBuildingMarkup(buildings, colors, camera, heightFactor = 1) {
+function axonometricBuildingMarkup(buildings, colors, camera, heightFactor = 1, roofEdges = new Map()) {
   const {sine, cosine, depth} = camera;
   const screenDepth = ([x, y]) => (x * sine + y * cosine) * depth;
   const projected = ([x, y]) => [x * cosine - y * sine, screenDepth([x, y])];
@@ -1297,8 +1332,10 @@ function axonometricBuildingMarkup(buildings, colors, camera, heightFactor = 1) 
       const [x, y] = projected(point);
       return [x, y - height];
     })));
+    const edge = roofEdges.get(key);
+    const stroke = edge ? ' stroke="' + edge + '" stroke-width="1.4" stroke-linejoin="round"' : '';
     return '<g class="axon-building">' + walls.map(wall => wall.markup).join('') +
-      '<path class="axon-roof" fill="' + color + '" fill-rule="evenodd" d="' + roof + '"/></g>';
+      '<path class="axon-roof" fill="' + color + '"' + stroke + ' fill-rule="evenodd" d="' + roof + '"/></g>';
   }).join('');
 }
 
@@ -1322,15 +1359,18 @@ function updateAxonometricMap(target, plan, buildingLayer, buildings, camera) {
   target.replaceChildren(base, ground);
   if (buildingLayer.getAttribute('display') === 'none' || buildingLayer.getAttribute('opacity') === '0') return;
   const colors = new Map();
+  const roofEdges = new Map();
   for (const path of buildingLayer.querySelectorAll('g[fill] > path')) {
-    colors.set(path.getAttribute('d'), path.parentElement.getAttribute('fill'));
+    const group = path.parentElement;
+    if (group.hasAttribute('data-building-outline')) roofEdges.set(path.getAttribute('d'), group.getAttribute('stroke'));
+    else colors.set(path.getAttribute('d'), group.getAttribute('fill'));
   }
   const solids = document.createElementNS(svgNamespace, 'g');
   solids.setAttribute('class', 'editor-buildings');
   const opacity = Number(buildingLayer.getAttribute('opacity') ?? 1);
   solids.setAttribute('opacity', Math.max(.55, opacity));
   const heightFactor = Math.min(1, (300 - mapRadius * camera.depth) / 135);
-  solids.innerHTML = axonometricBuildingMarkup(buildings, colors, camera, heightFactor);
+  solids.innerHTML = axonometricBuildingMarkup(buildings, colors, camera, heightFactor, roofEdges);
   target.append(solids);
 
   // Keep the site boundary and analysis symbols legible above the rendered buildings.
@@ -1984,6 +2024,13 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         <label for="analysis-mode">분석 주제</label>
         <select id="analysis-mode">${Object.entries(analysisLabels).map(([value, label]) =>
           '<option value="' + value + '">' + label + '</option>').join('')}</select>
+        <details class="analysis-overlays"${overlayControlsOpen ? ' open' : ''}>
+          <summary>분석 주제 겹쳐 보기</summary>
+          <div class="analysis-overlay-options" role="group" aria-label="겹쳐 볼 주제">
+            ${Object.entries(analysisLabels).filter(([mode]) => mode !== 'base').map(([mode, label]) =>
+              '<label><input type="checkbox" data-analysis-overlay="' + mode + '"> ' + label + '</label>').join('')}
+          </div>
+        </details>
         <label class="analysis-date" hidden>분석 날짜 <input id="analysis-date" type="date" min="1900-01-01" max="2100-12-31" required></label>
         <label class="analysis-context-option" hidden><input type="checkbox" id="analysis-context"> 배경 간소화</label>
         <div class="map-view-controls" role="group" aria-label="지도 보기">
@@ -2230,8 +2277,21 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   const buildingLayer = svg.querySelector('.editor-buildings');
   const underlay = svg.querySelector('.analysis-underlay');
   const surface = svg.querySelector('.analysis-surface');
-  let displayedSunlight = '';
+  const overlayControls = card.querySelector('.analysis-overlays');
+  const overlaySummary = overlayControls.querySelector('summary');
+  const overlayToggles = Array.from(overlayControls.querySelectorAll('[data-analysis-overlay]'));
+  let displayedSurface = '';
   let loadingSurface = false;
+  let themeRevision = 0;
+  let activeModes = [];
+  const themeCache = new Map();
+  const surfaceResults = new Map();
+  const surfaceErrors = new Map();
+
+  function getTheme(mode) {
+    if (!themeCache.has(mode)) themeCache.set(mode, themeLayer(mode, analysisData, radius));
+    return themeCache.get(mode);
+  }
   const pointsLayer = svg.querySelector('.analysis-points');
   const legend = svg.querySelector('.analysis-legend');
   const layerLegend = svg.querySelector('.map-layer-legend');
@@ -2380,64 +2440,144 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     applyMapColors(svg);
   }
 
+  function analysisResult(mode) {
+    return mode === 'sunlight' ? currentSunlight() : surfaceResults.get(mode);
+  }
+
+  function areaLayerCount() {
+    return activeModes.filter(mode => ['sunlight', 'nature', 'density'].includes(mode) ||
+      Boolean(surfaceResults.get(mode)?.markup && surfaceResults.get(mode)?.bands?.length !== 0)).length;
+  }
+
+  function drawAnalysisSurfaces() {
+    const stackedSurfaces = areaLayerCount() > 1;
+    underlay.setAttribute('opacity', stackedSurfaces ? '.65' : '1');
+    const markup = ['zoning', 'contours', 'sunlight', 'nature'].filter(mode => activeModes.includes(mode))
+      .map(mode => {
+        const artwork = mode === 'nature' ? analysisData.naturalLandscape() : analysisResult(mode)?.markup;
+        if (!artwork) return '';
+        const opacity = stackedSurfaces ? (mode === 'nature' ? .8 : .6) : 1;
+        return '<g data-analysis-surface="' + mode + '" opacity="' + opacity + '">' + artwork + '</g>';
+      }).join('');
+    if (markup === displayedSurface) return;
+    surface.innerHTML = displayedSurface = markup;
+    for (const layer of ['green', 'water']) setEditorLayerVisibility(surface, layer, editorVisibility[layer]);
+    applyMapColors(surface);
+  }
+
+  function refreshAnalysisLegend() {
+    const combined = activeModes.length > 1;
+    legend.removeAttribute('data-map-layer');
+    legend.removeAttribute('display');
+    const markup = activeModes.map(mode => {
+      const theme = getTheme(mode);
+      const result = analysisResult(mode);
+      if (!result && Object.hasOwn(surfaceProviders, mode)) return '';
+      const title = mode === 'facilities' && activeModes.includes('levels')
+        ? '생활시설 (건물 외곽선)' : analysisLabels[mode];
+      const content = result?.legend ?? analysisLegend(mode, title, result?.bands ?? theme.bands, result?.source);
+      if (!content) return '';
+      const layer = theme.layerName ? ' data-map-layer="' + theme.layerName + '"' : '';
+      if (combined) return '<g data-combined-legend="' + mode + '"' + layer + '>' + content + '</g>';
+      if (theme.layerName) legend.setAttribute('data-map-layer', theme.layerName);
+      return content;
+    }).join('');
+    setAnalysisLegend(markup);
+    for (const layer of ['roads', 'buildings']) setEditorLayerVisibility(svg, layer, editorVisibility[layer]);
+  }
+
+  function refreshAnalysisCaption(pending) {
+    const lines = activeModes.map(mode => {
+      if (pending.includes(mode)) return analysisLabels[mode] + ' 자료를 불러오는 중입니다…';
+      if (surfaceErrors.has(mode)) return surfaceErrors.get(mode);
+      return activeModes.length === 1 ? (analysisResult(mode)?.caption ?? getTheme(mode).description) : '';
+    });
+    description.textContent = lines.filter(Boolean).join('\n');
+    description.hidden = !description.textContent;
+  }
+
   function updateTheme() {
+    const revision = ++themeRevision;
     selectedAnalysis = select.value;
-    const theme = themeLayer(selectedAnalysis, analysisData, radius);
-    roadLayer.innerHTML = theme.roads;
-    buildingLayer.innerHTML = theme.buildings;
-    underlay.innerHTML = theme.underlay;
-    displayedSunlight = '';
-    surface.innerHTML = selectedAnalysis === 'nature' ? analysisData.naturalLandscape() : '';
+    const chosen = new Set([selectedAnalysis, ...overlaidAnalyses]);
+    if (chosen.size > 1) chosen.delete('base');
+    activeModes = [...chosen];
+    for (const toggle of overlayToggles) {
+      const mode = toggle.dataset.analysisOverlay;
+      toggle.disabled = mode === selectedAnalysis;
+      toggle.checked = toggle.disabled || overlaidAnalyses.has(mode);
+    }
+    const extraCount = overlayToggles.filter(toggle => toggle.checked && !toggle.disabled).length;
+    overlaySummary.textContent = '분석 주제 겹쳐 보기' + (extraCount ? ' (' + extraCount + ')' : '');
+    const hasNature = activeModes.includes('nature');
+    const hasLevels = activeModes.includes('levels');
+    const hasFacilities = activeModes.includes('facilities');
+    roadLayer.innerHTML = getTheme(activeModes.includes('roads') ? 'roads' : 'base').roads;
+    buildingLayer.innerHTML = getTheme(hasLevels ? 'levels' : hasFacilities ? 'facilities' : 'base').buildings;
+    if (hasLevels && hasFacilities) {
+      const outlines = document.createElementNS(svgNamespace, 'g');
+      outlines.innerHTML = getTheme('facilities').buildings;
+      for (const group of outlines.children) {
+        group.setAttribute('data-building-outline', '');
+        group.setAttribute('stroke', group.getAttribute('fill'));
+        group.setAttribute('stroke-width', '1.6');
+        group.setAttribute('data-color-stroke', group.getAttribute('data-color-fill'));
+        group.removeAttribute('data-color-fill');
+        group.setAttribute('fill', 'none');
+      }
+      buildingLayer.append(outlines);
+    }
+    underlay.innerHTML = activeModes.includes('density') ? getTheme('density').underlay : '';
+    pointsLayer.innerHTML = activeModes.includes('transit') ? getTheme('transit').points : '';
     for (const layer of ['green', 'water']) {
-      plan.querySelector('[data-analysis-context="' + layer + '"]').setAttribute(
-        'visibility', selectedAnalysis === 'nature' ? 'hidden' : 'visible'
-      );
-      setEditorLayerVisibility(svg, layer, editorVisibility[layer]);
+      plan.querySelector('[data-analysis-context="' + layer + '"]').setAttribute('visibility', hasNature ? 'hidden' : 'visible');
     }
     for (const row of layerLegend.querySelectorAll('[data-map-layer="green"], [data-map-layer="water"]')) {
-      row.setAttribute('visibility', selectedAnalysis === 'nature' ? 'hidden' : 'visible');
+      row.setAttribute('visibility', hasNature ? 'hidden' : 'visible');
     }
-    pointsLayer.innerHTML = theme.points;
-    setAnalysisLegend(analysisLegend(selectedAnalysis, analysisLabels[selectedAnalysis], theme.bands));
-    legend.removeAttribute('display');
-    if (theme.layerName) {
-      legend.setAttribute('data-map-layer', theme.layerName);
-      setEditorLayerVisibility(svg, theme.layerName, editorVisibility[theme.layerName]);
-    } else legend.removeAttribute('data-map-layer');
-    const mode = selectedAnalysis;
-    contextOption.hidden = mode === 'base';
-    dateInput.parentElement.hidden = mode !== 'sunlight';
-    applyAnalysisContext(svg, mode, simplifyAnalysisContext);
-    loadingSurface = Object.hasOwn(surfaceProviders, mode);
-    description.textContent = loadingSurface ? analysisLabels[mode] + ' 자료를 불러오는 중입니다…' : theme.description;
-    if (mode === 'sunlight') {
-      const result = currentSunlight();
-      setAnalysisLegend(result.legend);
-      description.textContent = result.caption;
-    }
-    description.hidden = !description.textContent;
+    contextOption.hidden = activeModes[0] === 'base';
+    applyAnalysisContext(svg, activeModes, simplifyAnalysisContext);
+
+    const pending = activeModes.filter(mode => Object.hasOwn(surfaceProviders, mode) && !surfaceResults.has(mode));
+    for (const mode of pending) surfaceErrors.delete(mode);
+    loadingSurface = pending.length > 0;
+    refreshAnalysisLegend();
+    refreshAnalysisCaption(pending);
     update();
     if (!loadingSurface) return;
-    analysisSurface(mode, analysisData.origin, radius).then(result => {
-      if (!card.isConnected || select.value !== mode) return;
-      surface.innerHTML = result.markup;
-      setAnalysisLegend(result.legend ?? analysisLegend(mode, analysisLabels[mode], result.bands, result.source));
-      description.textContent = result.caption;
+
+    Promise.all(pending.map(async mode => {
+      try { return {mode, result:await analysisSurface(mode, analysisData.origin, radius)}; }
+      catch (error) { return {mode, error:error.message || '분석 자료를 불러오지 못했습니다.'}; }
+    })).then(entries => {
+      if (!card.isConnected || revision !== themeRevision) return;
+      for (const {mode, result, error} of entries) {
+        if (result) surfaceResults.set(mode, result);
+        else surfaceErrors.set(mode, error);
+      }
       loadingSurface = false;
-      update();
-    }).catch(error => {
-      if (!card.isConnected || select.value !== mode) return;
-      description.textContent = error.message;
-      loadingSurface = false;
+      refreshAnalysisLegend();
+      refreshAnalysisCaption([]);
       update();
     });
   }
 
   select.value = selectedAnalysis;
+  overlayControls.ontoggle = () => {
+    if (card.isConnected) overlayControlsOpen = overlayControls.open;
+  };
+  for (const toggle of overlayToggles) {
+    toggle.onchange = () => {
+      const mode = toggle.dataset.analysisOverlay;
+      if (toggle.checked) overlaidAnalyses.add(mode);
+      else overlaidAnalyses.delete(mode);
+      updateTheme();
+    };
+  }
   contextToggle.checked = simplifyAnalysisContext;
   contextToggle.onchange = () => {
     simplifyAnalysisContext = contextToggle.checked;
-    applyAnalysisContext(svg, select.value, simplifyAnalysisContext);
+    applyAnalysisContext(svg, activeModes, simplifyAnalysisContext);
     update();
   };
   function addActiveSunlightPlane() {
@@ -2582,7 +2722,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     explodedSvg.setAttribute('viewBox', [left, top, width, height].join(' '));
     explodedSvg.innerHTML = title + '<defs><clipPath id="exploded-extent"><circle r="' + mapRadius + '"/></clipPath></defs>' +
       frame + guide + compass + planes.map(plane => explodedLayerMarkup(
-        plane, plan, thematic.has(plane.mode) ? themeLayer(plane.mode, analysisData, radius) : null,
+        plane, plan, thematic.has(plane.mode) ? getTheme(plane.mode) : null,
         results.get(plane.mode), axonometricBuildings, camera
       )).join('') + scale;
     if (solar?.markup) {
@@ -2609,17 +2749,12 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   function update() {
     const showStack = showExploded;
     siteAreaStatus.hidden = !editorVisibility.center;
-    if (!showStack && select.value === 'sunlight') {
-      const markup = currentSunlight().markup;
-      if (displayedSunlight !== markup) {
-        surface.innerHTML = markup;
-        displayedSunlight = markup;
-      }
-    }
+    if (!showStack) drawAnalysisSurfaces();
+    overlayControls.hidden = showStack;
     const show3D = showAxonometric;
     const camera = show3D ? mapCamera(mapViewpoints.axonometric) : null;
     viewpointControls.hidden = !showStack && !show3D;
-    const solarIn3D = show3D && select.value === 'sunlight';
+    const solarIn3D = show3D && activeModes.includes('sunlight');
     solarControls.hidden = !(solarIn3D || (showStack && explodedLayers.includes('sunlight')));
     solarOverlay.innerHTML = solarIn3D
       ? sunlightDiagram(analysisData.origin, sunlightDate, camera, sunlightDiagramVisibility).markup
@@ -2643,7 +2778,8 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       const markScale = diagramTypography.markSize / 100;
       const contentInset = legendContentInset * legendScale;
       applyDiagramTypography(svg);
-      const upperBox = mapGuideVisibility.legend && legend.childElementCount && legend.getAttribute('display') !== 'none' ?
+      const combined = activeModes.length > 1;
+      const upperBox = !combined && mapGuideVisibility.legend && legend.childElementCount && legend.getAttribute('display') !== 'none' ?
         scaledLegendBox(legend.getBBox(), legendScale) : null;
       const lowerBox = mapGuideVisibility.legend && visibleLayerRows.length ?
         scaledLegendBox(layerLegend.getBBox(), legendScale) : null;
@@ -2657,7 +2793,11 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       const width = halfWidth * 2;
       const left = -halfWidth + mapFrameInset - contentInset;
       const right = halfWidth - mapFrameInset;
-      legend.setAttribute('transform', 'translate(' + left + ' ' + upperY + ') scale(' + legendScale + ')');
+      const combinedHeight = combined && mapGuideVisibility.legend
+        ? layoutCombinedLegends(legend, width - 2 * mapFrameInset, legendScale) : 0;
+      const legendX = combined ? -halfWidth + mapFrameInset : left;
+      const legendY = combined ? mapFrameBottom + 8 : upperY;
+      legend.setAttribute('transform', 'translate(' + legendX + ' ' + legendY + ') scale(' + legendScale + ')');
       layerLegend.setAttribute('transform', 'translate(' + left + ' ' + lowerY + ') scale(' + legendScale + ')');
       north.setAttribute('transform', 'translate(' + right + ' ' + (mapFrameTop + mapFrameInset + 13 * markScale) +
         ') scale(' + markScale + ')');
@@ -2666,13 +2806,15 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       scalePosition.innerHTML = scaleBar(radius, 0, 0, markScale);
       applyDiagramTypography(north);
       applyDiagramTypography(scalePosition);
-      svg.setAttribute('viewBox', -halfWidth + ' ' + mapFrameTop + ' ' + width + ' ' + (mapFrameBottom - mapFrameTop));
+      const height = mapFrameBottom - mapFrameTop + (combinedHeight ? Math.ceil(combinedHeight + 18) : 0);
+      svg.setAttribute('viewBox', [-halfWidth, mapFrameTop, width, height].join(' '));
       paper.setAttribute('x', -halfWidth);
       paper.setAttribute('width', width);
+      paper.setAttribute('height', height);
     }
     explodedControls.hidden = !showStack;
     explodedSvg.toggleAttribute('hidden', !showStack || !explodedLayers.length);
-    dateInput.parentElement.hidden = select.value !== 'sunlight' && !(showStack && explodedLayers.includes('sunlight'));
+    dateInput.parentElement.hidden = showStack ? !(select.value === 'sunlight' || explodedLayers.includes('sunlight')) : !activeModes.includes('sunlight');
     explodedButton.setAttribute('aria-pressed', showStack);
     plan.setAttribute('display', show3D ? 'none' : 'inline');
     axonometric.setAttribute('display', show3D ? 'inline' : 'none');
@@ -2761,10 +2903,13 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         for (const mark of copy.querySelectorAll('[data-map-guide]')) {
           if (!mapGuideVisibility[mark.dataset.mapGuide]) mark.remove();
         }
-        if (credits.length) exportHeight = 690 + (credits.length - 1) * 14;
-        creditY = 351;
-        const label = selectedAnalysis === 'base' ? '대지분석' : analysisLabels[selectedAnalysis];
-        const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
+        if (activeModes.length === 1 && credits.length) {
+          exportHeight = 690 + (credits.length - 1) * 14;
+          creditY = 351;
+        }
+        const names = activeModes.filter(mode => mode !== 'base' && !surfaceErrors.has(mode)).map(mode => analysisLabels[mode]);
+        const label = names.join('+') || '대지분석';
+        const dateSuffix = activeModes.includes('sunlight') ? '_' + sunlightDate : '';
         name = prefix + label + dateSuffix + (savedIn3D ? '_3D' : '');
       }
       copy.setAttribute('viewBox', [x, y, width, exportHeight].join(' '));
