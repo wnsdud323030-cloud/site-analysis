@@ -14,6 +14,10 @@
 .editor-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .editor-controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 8px}
 .editor-controls button{background:#214e40;color:white}
+.editor-controls{align-items:center}
+.editor-controls label{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.editor-controls select{font:inherit;font-weight:400;padding:7px 10px;border:1px solid #a1b0a7;border-radius:6px;background:#fff;color:#172b26}
+.editor-controls small{flex-basis:100%}
 .analysis-control{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
 .analysis-control label{font-weight:600;font-size:14px}
 .analysis-control select{font:inherit;min-width:160px;padding:7px 10px;border:1px solid #a1b0a7;border-radius:6px;background:#fff;color:#172b26}
@@ -1868,7 +1872,16 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   card.innerHTML = `
     <div class="editor-heading"><h2>대지분석 편집</h2><small>반경 ${radius.toLocaleString('ko-KR')} m</small></div>
     <div class="editor-controls">
-      <button type="button" data-action="save">지도 SVG 저장</button>
+      <label>파일 형식
+        <select data-export-format>
+          <option value="svg">SVG</option>
+          <option value="png">PNG</option>
+          <option value="pdf">PDF</option>
+          <option value="dxf">DXF (2D CAD)</option>
+        </select>
+      </label>
+      <button type="button" data-action="save">지도 저장</button>
+      <small data-cad-export-note hidden>DXF에는 켜진 기본 지도 레이어의 선과 경계만 미터 단위로 저장됩니다. 건물은 OpenStreetMap 자료를 사용합니다.</small>
     </div>
     <div class="analysis-control">
       <label for="analysis-mode">분석 주제</label>
@@ -2033,6 +2046,10 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   const roadLayer = svg.querySelector('.editor-roads');
   const status = card.querySelector('.editor-status');
   const save = card.querySelector('[data-action="save"]');
+  const exportFormat = card.querySelector('[data-export-format]');
+  const cadFormat = exportFormat.querySelector('[value="dxf"]');
+  const cadNote = card.querySelector('[data-cad-export-note]');
+  let exporting = false;
   const unitsPerMetre = mapRadius / radius;
   const annotations = setupMapAnnotations(card, svg, unitsPerMetre, annotationState);
   const plan = svg.querySelector('.map-plan');
@@ -2468,7 +2485,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     const unavailable = [...results].filter(([, result]) => result.unavailable).map(([mode]) => explodedLayerLabels[mode]);
     stackStatus.textContent = unavailable.length ? '자료 없음 · ' + unavailable.join(', ') : '';
     stackReady = true;
-    save.disabled = false;
+    updateExportControls();
   }
 
   function update() {
@@ -2547,62 +2564,77 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       axonometric.replaceChildren();
     }
     annotations.updateMode(!showStack && !show3D, camera);
-    save.disabled = showStack || loadingSurface;
     if (showStack && card.isConnected) void updateExplodedMap();
+    updateExportControls();
+  }
+
+  function updateExportControls() {
+    cadFormat.disabled = showExploded || showAxonometric;
+    if (cadFormat.disabled && exportFormat.value === 'dxf') exportFormat.value = 'svg';
+    cadNote.hidden = exportFormat.value !== 'dxf';
+    exportFormat.disabled = exporting;
+    save.disabled = exporting || (showExploded ? !stackReady : loadingSurface);
   }
 
   svg.addEventListener('click', annotations.onMapClick);
+  exportFormat.onchange = updateExportControls;
   save.onclick = async () => {
-    status.textContent = '';
-    if (showExploded) {
-      if (!stackReady) return;
-      const copy = explodedSvg.cloneNode(true);
-      const {x, y, width, height} = explodedSvg.viewBox.baseVal;
+    if (save.disabled) return;
+    const format = exportFormat.value;
+    const exploded = showExploded;
+    const savedIn3D = showAxonometric;
+    const source = exploded ? explodedSvg : svg;
+    const prefix = address + '_' + radius + 'm_';
+    status.textContent = format.toUpperCase() + ' 파일을 만드는 중입니다…';
+    exporting = true;
+    updateExportControls();
+    try {
+      if (format === 'dxf') {
+        saveMapFile(mapDxf(analysisData.cad, editorVisibility, radius), prefix + '2D_CAD', format);
+        status.textContent = '';
+        return;
+      }
+
+      const copy = source.cloneNode(true);
+      const {x, y, width, height} = source.viewBox.baseVal;
       const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
-      if (useOfficialBuildings && explodedLayers.some(mode => explodedBuildingModes.has(mode))) credits.push(officialBuildingCredit);
-      if (parcels.credit && explodedLayers.includes('parcels')) credits.push(parcels.credit);
+      const includeBuildingCredit = exploded
+        ? explodedLayers.some(mode => explodedBuildingModes.has(mode))
+        : editorVisibility.buildings;
+      const includeParcelCredit = exploded ? explodedLayers.includes('parcels') : parcelToggle.checked;
+      if (useOfficialBuildings && includeBuildingCredit) credits.push(officialBuildingCredit);
+      if (parcels.credit && includeParcelCredit) credits.push(parcels.credit);
       if (copy.querySelector('.satellite-imagery')) credits.push(imageryCredit);
-      const exportHeight = height + 14 + credits.length * 14;
+
       copy.removeAttribute('class');
+      copy.removeAttribute('tabindex');
+      for (const hit of copy.querySelectorAll('[data-annotation-hit]')) hit.remove();
+      for (const selected of copy.querySelectorAll('[data-selected-annotation]')) selected.removeAttribute('data-selected-annotation');
+
+      let name = prefix + '분해도';
+      let exportHeight = height + 14 + credits.length * 14;
+      let creditY = y + height + 15;
+      if (!exploded) {
+        copy.querySelector(savedIn3D ? '.map-plan' : '.map-axonometric').remove();
+        for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
+        exportHeight = 690 + (credits.length - 1) * 14;
+        creditY = 351;
+        const label = selectedAnalysis === 'base' ? '대지분석' : analysisLabels[selectedAnalysis];
+        const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
+        name = prefix + label + dateSuffix + (savedIn3D ? '_3D' : '');
+      }
       copy.setAttribute('viewBox', [x, y, width, exportHeight].join(' '));
       copy.setAttribute('width', width);
       copy.setAttribute('height', exportHeight);
-      copy.querySelector('.stack-paper').setAttribute('height', exportHeight);
-      appendMapCredits(copy, credits, x + mapFrameInset, y + height + 15);
-      try {
-        await downloadMapSvg(copy, address + '_' + radius + 'm_분해도', useOfficialBuildings);
-      } catch {
-        stackStatus.textContent = 'SVG 저장에 실패했습니다. 다시 시도하세요.';
-      }
-      return;
-    }
-    const copy = svg.cloneNode(true);
-    copy.removeAttribute('class');
-    copy.removeAttribute('tabindex');
-    for (const selected of copy.querySelectorAll('[data-selected-annotation]')) selected.removeAttribute('data-selected-annotation');
-    for (const hit of copy.querySelectorAll('[data-annotation-hit]')) hit.remove();
-    const savedIn3D = axonometric.getAttribute('display') !== 'none';
-    copy.querySelector(savedIn3D ? '.map-plan' : '.map-axonometric').remove();
-    for (const hidden of copy.querySelectorAll('[data-map-layer][display="none"]')) hidden.remove();
-    const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
-    if (useOfficialBuildings && editorVisibility.buildings) credits.push(officialBuildingCredit);
-    if (parcels.credit && parcelToggle.checked) credits.push(parcels.credit);
-    if (copy.querySelector('.satellite-imagery')) credits.push(imageryCredit);
-
-    const {x: frameLeft, width} = svg.viewBox.baseVal;
-    const height = 690 + (credits.length - 1) * 14;
-    copy.setAttribute('viewBox', frameLeft + ' ' + mapFrameTop + ' ' + width + ' ' + height);
-    copy.setAttribute('width', width);
-    copy.setAttribute('height', height);
-    copy.querySelector('.map-paper').setAttribute('height', height);
-    appendMapCredits(copy, credits, frameLeft + mapFrameInset, 351);
-    try {
-      const label = selectedAnalysis === 'base' ? '대지분석' : analysisLabels[selectedAnalysis];
-      const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
-      const viewSuffix = savedIn3D ? '_3D' : '';
-      await downloadMapSvg(copy, address + '_' + radius + 'm_' + label + dateSuffix + viewSuffix, useOfficialBuildings);
+      copy.querySelector(exploded ? '.stack-paper' : '.map-paper').setAttribute('height', exportHeight);
+      appendMapCredits(copy, credits, x + mapFrameInset, creditY);
+      await exportMapImage(copy, name, format, useOfficialBuildings);
+      status.textContent = '';
     } catch {
-      status.textContent = 'SVG 저장에 실패했습니다. 다시 시도하세요.';
+      status.textContent = format.toUpperCase() + ' 저장에 실패했습니다. 다시 시도하세요.';
+    } finally {
+      exporting = false;
+      updateExportControls();
     }
   };
 
@@ -2625,43 +2657,202 @@ function appendMapCredits(copy, credits, x, y) {
   copy.append(creditGroup);
 }
 
-async function downloadMapSvg(svg, name, renderOfficialBuildings) {
- const serializer = new XMLSerializer();
- if (renderOfficialBuildings) for (const buildingLayer of svg.querySelectorAll('.editor-buildings, .building-layer, .stack-buildings')) {
-  // Save a map image for this source without embedding its original vector outlines.
-  const drawing = document.createElementNS(svgNamespace, 'svg');
-  const viewBox = buildingLayer.classList.contains('stack-buildings') ? '-310 -330 620 590' : svg.getAttribute('viewBox');
-  const [x, y, width, height] = viewBox.trim().split(/\s+/).map(Number);
-  drawing.setAttribute('viewBox', viewBox);
-  drawing.setAttribute('width', width * 3);
-  drawing.setAttribute('height', height * 3);
-  drawing.append(buildingLayer.cloneNode(true));
-  const layerUrl = URL.createObjectURL(new Blob([serializer.serializeToString(drawing)], {type:'image/svg+xml;charset=utf-8'}));
+async function rasterizeMap(svg) {
+  const width = Number(svg.getAttribute('width'));
+  const height = Number(svg.getAttribute('height'));
+  const scale = Math.min(3, 8192 / Math.max(width, height), Math.sqrt(16000000 / (width * height)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(width * scale));
+  canvas.height = Math.max(1, Math.floor(height * scale));
+  const url = URL.createObjectURL(svgFile(svg));
   try {
-   const image = new Image();
-   image.src = layerUrl;
-   await image.decode();
-   const canvas = document.createElement('canvas');
-   canvas.width = width * 3;
-   canvas.height = height * 3;
-   canvas.getContext('2d').drawImage(image, 0, 0);
-   const bitmap = document.createElementNS(svgNamespace, 'image');
-   bitmap.setAttribute('x', x);
-   bitmap.setAttribute('y', y);
-   bitmap.setAttribute('width', width);
-   bitmap.setAttribute('height', height);
-   bitmap.setAttribute('href', canvas.toDataURL('image/png'));
-   buildingLayer.replaceWith(bitmap);
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas;
   } finally {
-   URL.revokeObjectURL(layerUrl);
+    URL.revokeObjectURL(url);
   }
- }
- const url = URL.createObjectURL(new Blob([serializer.serializeToString(svg)], {type:'image/svg+xml;charset=utf-8'}));
- const link = document.createElement('a');
- link.href = url;
- link.download = name.replace(/[<>:"/\\|?*]/g, '-') + '.svg';
- link.click();
- setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function svgFile(svg) {
+  return new Blob([new XMLSerializer().serializeToString(svg)], {type:'image/svg+xml;charset=utf-8'});
+}
+
+function canvasFile(canvas, mime, quality) {
+  return new Promise((resolve, reject) => canvas.toBlob(
+    blob => blob ? resolve(blob) : reject(new Error('이미지 변환에 실패했습니다.')), mime, quality
+  ));
+}
+
+function mapPdf(jpeg, pixelWidth, pixelHeight) {
+  const scale = 792 / Math.max(pixelWidth, pixelHeight);
+  const width = (pixelWidth * scale).toFixed(3);
+  const height = (pixelHeight * scale).toFixed(3);
+  const page = 'q\n' + width + ' 0 0 ' + height + ' 0 0 cm\n/Map Do\nQ\n';
+  const sections = ['%PDF-1.4\n', new Uint8Array([37, 226, 227, 207, 211, 10])];
+  let offset = sections[0].length + sections[1].length;
+  const offsets = [];
+  // PDF syntax is ASCII; the JPEG stream is counted in bytes.
+  function object(...body) {
+    offsets.push(offset);
+    for (const part of [offsets.length + ' 0 obj\n', ...body, '\nendobj\n']) {
+      sections.push(part);
+      offset += typeof part === 'string' ? part.length : part.size;
+    }
+  }
+  object('<< /Type /Catalog /Pages 2 0 R >>');
+  object('<< /Type /Pages /Count 1 /Kids [3 0 R] >>');
+  object('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + width + ' ' + height +
+    '] /Resources << /XObject << /Map 4 0 R >> >> /Contents 5 0 R >>');
+  object('<< /Type /XObject /Subtype /Image /Width ' + pixelWidth + ' /Height ' + pixelHeight +
+    ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.size +
+    ' >>\nstream\n', jpeg, '\nendstream');
+  object('<< /Length ' + page.length + ' >>\nstream\n' + page + 'endstream');
+  const xref = 'xref\n0 ' + (offsets.length + 1) + '\n0000000000 65535 f \n' +
+    offsets.map(value => String(value).padStart(10, '0') + ' 00000 n \n').join('');
+  sections.push(xref, 'trailer\n<< /Size ' + (offsets.length + 1) +
+    ' /Root 1 0 R >>\nstartxref\n' + offset + '\n%%EOF\n');
+  return new Blob(sections, {type:'application/pdf'});
+}
+
+function saveMapFile(blob, name, extension) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name.replace(/[<>:"/\\|?*]/g, '-') + '.' + extension;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function exportMapImage(svg, name, format, renderOfficialBuildings) {
+  if (format === 'svg') {
+    if (renderOfficialBuildings) await rasterizeOfficialBuildings(svg);
+    saveMapFile(svgFile(svg), name, format);
+    return;
+  }
+  const canvas = await rasterizeMap(svg);
+  const file = format === 'png'
+    ? await canvasFile(canvas, 'image/png')
+    : mapPdf(await canvasFile(canvas, 'image/jpeg', .96), canvas.width, canvas.height);
+  saveMapFile(file, name, format);
+}
+
+async function rasterizeOfficialBuildings(svg) {
+  for (const buildingLayer of svg.querySelectorAll('.editor-buildings, .building-layer, .stack-buildings')) {
+    // Official outlines stay embedded as a raster image in SVG.
+    const drawing = document.createElementNS(svgNamespace, 'svg');
+    const viewBox = buildingLayer.classList.contains('stack-buildings') ? '-310 -330 620 590' : svg.getAttribute('viewBox');
+    const [x, y, width, height] = viewBox.trim().split(/\s+/).map(Number);
+    drawing.setAttribute('viewBox', viewBox);
+    drawing.setAttribute('width', width);
+    drawing.setAttribute('height', height);
+    drawing.append(buildingLayer.cloneNode(true));
+    const canvas = await rasterizeMap(drawing);
+    const bitmap = document.createElementNS(svgNamespace, 'image');
+    bitmap.setAttribute('x', x);
+    bitmap.setAttribute('y', y);
+    bitmap.setAttribute('width', width);
+    bitmap.setAttribute('height', height);
+    bitmap.setAttribute('href', canvas.toDataURL('image/png'));
+    buildingLayer.replaceWith(bitmap);
+  }
+}
+
+function clipCadSegment([x, y], [endX, endY]) {
+  const dx = endX - x, dy = endY - y;
+  const squaredLength = dx * dx + dy * dy;
+  if (!squaredLength) return null;
+  const dot = x * dx + y * dy;
+  const discriminant = dot * dot - squaredLength * (x * x + y * y - mapRadius * mapRadius);
+  if (discriminant <= 0) return null;
+  const root = Math.sqrt(discriminant);
+  const from = Math.max(0, (-dot - root) / squaredLength);
+  const to = Math.min(1, (-dot + root) / squaredLength);
+  if (from >= to) return null;
+  return [[x + dx * from, y + dy * from], [x + dx * to, y + dy * to]];
+}
+
+function mapDxf(data, visibility, radius) {
+  const layers = [
+    ['BUILDINGS_OSM', 8, 'buildings', data.osmBuildings, true],
+    ['ROADS', 7, 'roads', data.roads.map(road => road.p), false],
+    ['GREEN', 3, 'green', data.green, true],
+    ['WATER_AREAS', 5, 'water', data.waterAreas, true],
+    ['WATERWAYS', 4, 'water', data.waterways, false],
+    ['PARCELS', 30, 'parcels', data.parcels, true],
+    ['SITE_CENTER', 1, 'center', [], false],
+    ['ANALYSIS_LIMIT', 8, null, [], false]
+  ].filter(([, , toggle]) => !toggle || visibility[toggle]);
+
+  const lines = [];
+  const add = (...pairs) => lines.push(...pairs);
+  let handle = 32;
+  const nextHandle = () => (handle++).toString(16).toUpperCase();
+  const metres = radius / mapRadius;
+  const xCoordinate = x => Number((x * metres).toFixed(4));
+  const yCoordinate = y => xCoordinate(-y);
+  const samePoint = ([x, y], [otherX, otherY]) => Math.hypot(x - otherX, y - otherY) < 1e-7;
+  const inside = ([x, y]) => Math.hypot(x, y) <= mapRadius + 1e-7;
+  const entity = (type, layer, subclass) =>
+    add(0, type, 5, nextHandle(), 100, 'AcDbEntity', 8, layer, 100, subclass);
+
+  function polyline(layer, points, closed) {
+    if (points.length < 2) return;
+    entity('LWPOLYLINE', layer, 'AcDbPolyline');
+    add(90, points.length, 70, closed ? 1 : 0);
+    for (const [x, y] of points) add(10, xCoordinate(x), 20, yCoordinate(y));
+  }
+
+  function outline(layer, path, closed) {
+    if (path.length < 2) return;
+    const points = closed && samePoint(path[0], path.at(-1)) ? path.slice(0, -1) : path;
+    if (points.every(inside)) {
+      polyline(layer, points, closed);
+      return;
+    }
+    const limit = closed ? points.length : points.length - 1;
+    let visible = [];
+    for (let index = 0; index < limit; index++) {
+      const segment = clipCadSegment(points[index], points[(index + 1) % points.length]);
+      if (!segment || (visible.length && !samePoint(visible.at(-1), segment[0]))) {
+        polyline(layer, visible, false);
+        visible = [];
+      }
+      if (segment) {
+        if (!visible.length) visible.push(segment[0]);
+        visible.push(segment[1]);
+      }
+    }
+    polyline(layer, visible, false);
+  }
+
+  add(999, 'OpenStreetMap contributors - https://www.openstreetmap.org/copyright');
+  if (visibility.parcels && data.parcels.length) add(999, 'Parcel boundaries: MOLIT / VWorld (reference only)');
+  add(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1015', 9, '$INSUNITS', 70, 6,
+    9, '$MEASUREMENT', 70, 1, 9, '$LUNITS', 70, 2, 0, 'ENDSEC');
+  add(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LTYPE', 5, '10', 100, 'AcDbSymbolTable', 70, 1,
+    0, 'LTYPE', 5, '11', 330, '10', 100, 'AcDbSymbolTableRecord', 100, 'AcDbLinetypeTableRecord',
+    2, 'Continuous', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, 0, 0, 'ENDTAB');
+  add(0, 'TABLE', 2, 'LAYER', 5, '12', 100, 'AcDbSymbolTable', 70, layers.length + 1);
+  for (const [name, color] of [['0', 7], ...layers]) {
+    add(0, 'LAYER', 5, nextHandle(), 330, '12', 100, 'AcDbSymbolTableRecord', 100, 'AcDbLayerTableRecord',
+      2, name, 70, 0, 62, color, 6, 'Continuous');
+  }
+  add(0, 'ENDTAB', 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
+  for (const [name, , , paths, closed] of layers) {
+    for (const path of paths) outline(name, path, closed);
+  }
+  if (visibility.center) {
+    entity('POINT', 'SITE_CENTER', 'AcDbPoint');
+    add(10, 0, 20, 0, 30, 0);
+  }
+  entity('CIRCLE', 'ANALYSIS_LIMIT', 'AcDbCircle');
+  add(10, 0, 20, 0, 30, 0, 40, radius, 0, 'ENDSEC', 0, 'EOF');
+  return new Blob([lines.join('\r\n') + '\r\n'], {type:'application/dxf'});
 }
 
 function render({address,origin,ways,buildingRelations,officialBuildings,greens,waterAreas,waterways,publicPlaces,trees = [],source}, radius){
@@ -2687,7 +2878,8 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  const projectedOfficial = projectBuildings(officialBuildings ?? []);
  const officialInRadius = buildingsInCircle(projectedOfficial);
  const useOfficialBuildings = officialInRadius.length > 0;
- const solarBuildings = useOfficialBuildings ? projectedOfficial : singleBuildings.concat(projectBuildings(buildingRelations));
+ const osmBuildings = singleBuildings.concat(projectBuildings(buildingRelations));
+ const solarBuildings = useOfficialBuildings ? projectedOfficial : osmBuildings;
  const buildingFeatures = useOfficialBuildings ? officialInRadius : buildingsInCircle(solarBuildings);
  const places = publicPlaces.map(({group, band, point}) => ({group, band, p: projectPoint(point)}))
   .filter(({p}) => Math.hypot(...p) <= mapRadius);
@@ -2697,9 +2889,9 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
  const waterPolygons = projectPolygons(waterAreas);
  const treePoints = trees.map(projectPoint).filter(([x, y]) => Math.hypot(x, y) <= mapRadius);
  const greenMarkup = polygonLayer(greenPolygons, 'green-layer', greenFill, '#91ad76', '0.6', 'layer/green', 'fill stroke');
- const waterLines = waterways.map(({type, points}) => ({type, path: points.map(projectPoint)}))
-  .filter(({path}) => crosses(path, false))
-  .map(({type, path}) => '<path d="' + pathData(path) + '" stroke-width="' + (type === 'river' ? '2.4' : '1.6') + '"/>').join('');
+ const waterwayPaths = waterways.map(({type, points}) => ({type, path: points.map(projectPoint)}))
+  .filter(({path}) => crosses(path, false));
+ const waterLines = waterwayPaths.map(({type, path}) => '<path d="' + pathData(path) + '" stroke-width="' + (type === 'river' ? '2.4' : '1.6') + '"/>').join('');
  const streams = (color, key) => '<g class="waterway-layer" fill="none" stroke="' + color + '"' +
   colorAttributes(key, 'stroke') + ' stroke-linecap="round" stroke-linejoin="round">' + waterLines + '</g>';
  const streamMarkup = streams(waterStroke, 'layer/water');
@@ -2728,7 +2920,12 @@ function render({address,origin,ways,buildingRelations,officialBuildings,greens,
     colorAttributes('nature/' + treeLabel) + '>' + treeMarkup + '</g>';
   return natureMarkup;
  }
- renderMapEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places,
+ const cad = {
+  osmBuildings: buildingsInCircle(osmBuildings).flatMap(building => building.rings),
+  roads, green: greenPolygons.flat(), waterAreas: waterPolygons.flat(),
+  waterways: waterwayPaths.map(waterway => waterway.path), parcels: parcelRings.flat()
+ };
+ renderMapEditor(address, {origin, roads, buildings: buildingFeatures, solarBuildings, places, cad,
   naturalLandscape, treeCount:treePoints.length}, editableLandscape, parcels, radius, useOfficialBuildings);
 }
 async function response(url, timeout=30000){const r=await fetch(url,{signal:AbortSignal.timeout(timeout)});if(!r.ok){const error=new Error('지도 서비스 응답 오류 ('+r.status+'). 잠시 후 다시 시도하세요.');error.status=r.status;throw error}return r}
