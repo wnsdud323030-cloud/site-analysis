@@ -139,6 +139,11 @@
 .editor-workspace-panel .exploded-row span{flex-basis:100%}
 .editor-workspace-panel .editor-controls{margin-top:0}
 .editor-workspace-panel .editor-controls button{flex:1;white-space:nowrap}
+.export-credit-controls{display:grid;gap:5px;margin:8px 0 10px;font-size:13px}
+.export-credit-controls[hidden]{display:none}
+.export-credit-controls label{display:flex;align-items:center;gap:6px}
+.export-credit-controls input{flex:none;accent-color:#214e40}
+.export-credit-controls button{justify-self:start}
 .workspace-search .search-results{max-height:min(32dvh,240px);overflow:auto;margin:5px 0 0}
 @media(min-width:700px) and (max-width:1079px){
   .workspace-editor{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"map map" "left right"}
@@ -482,6 +487,7 @@ const diagramFontOptions = {
 const defaultDiagramTypography = {font:'default', customFont:'', legendSize:100, markSize:100, textColor:null};
 const diagramTypography = {...defaultDiagramTypography};
 const mapGuideVisibility = {legend:true, north:true, scale:true};
+let includeMapCredits = false;
 const diagramDefaultTextColor = '#214e40';
 const originalDiagramTextFill = new WeakMap();
 
@@ -2036,6 +2042,11 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         <button type="button" data-action="save">지도 저장</button>
         <small data-cad-export-note hidden>DXF에는 켜진 기본 지도 레이어의 선과 경계만 미터 단위로 저장됩니다. 건물은 OpenStreetMap 자료를 사용합니다.</small>
       </div>
+      <div class="export-credit-controls">
+        <label><input type="checkbox" data-export-credits> 저장 파일에 출처 표시</label>
+        <button type="button" data-copy-credits>지도 출처 복사</button>
+        <small>문서에 넣을 때는 출처를 이미지 옆이나 출처란에 표시하세요.</small>
+      </div>
       <p class="editor-status" role="status"></p>
       <details class="color-settings"${colorSettingsOpen ? ' open' : ''}>
         <summary>색상 설정</summary>
@@ -2138,6 +2149,11 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
   const exportFormat = card.querySelector('[data-export-format]');
   const cadFormat = exportFormat.querySelector('[value="dxf"]');
   const cadNote = card.querySelector('[data-cad-export-note]');
+  const creditControls = card.querySelector('.export-credit-controls');
+  const creditToggle = card.querySelector('[data-export-credits]');
+  const copyCredits = card.querySelector('[data-copy-credits]');
+  creditToggle.checked = includeMapCredits;
+  creditToggle.onchange = () => { includeMapCredits = creditToggle.checked; };
   let exporting = false;
   const unitsPerMetre = mapRadius / radius;
   const annotations = setupMapAnnotations(card, svg, unitsPerMetre, annotationState);
@@ -2679,9 +2695,33 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
     cadFormat.disabled = showExploded || showAxonometric;
     if (cadFormat.disabled && exportFormat.value === 'dxf') exportFormat.value = 'svg';
     cadNote.hidden = exportFormat.value !== 'dxf';
+    creditControls.hidden = exportFormat.value === 'dxf';
+    copyCredits.disabled = exporting || (showExploded ? !stackReady : loadingSurface);
     exportFormat.disabled = exporting;
     save.disabled = exporting || (showExploded ? !stackReady : loadingSurface);
   }
+
+  function currentMapCredits(exploded, source) {
+    const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
+    const includeBuildingCredit = exploded
+      ? explodedLayers.some(mode => explodedBuildingModes.has(mode))
+      : editorVisibility.buildings;
+    const includeParcelCredit = exploded ? explodedLayers.includes('parcels') : parcelToggle.checked;
+    if (useOfficialBuildings && includeBuildingCredit) credits.push(officialBuildingCredit);
+    if (parcels.credit && (includeParcelCredit || (editorVisibility.center && parcels.siteMarkup))) credits.push(parcels.credit);
+    if (source.querySelector('.satellite-imagery')) credits.push(imageryCredit);
+    return credits;
+  }
+
+  copyCredits.onclick = async () => {
+    try {
+      const source = showExploded ? explodedSvg : svg;
+      await navigator.clipboard.writeText(currentMapCredits(showExploded, source).join('\n'));
+      status.textContent = '지도 출처를 복사했습니다.';
+    } catch {
+      status.textContent = '출처를 복사하지 못했습니다. 페이지 하단의 출처를 사용하세요.';
+    }
+  };
 
   svg.addEventListener('click', annotations.onMapClick);
   exportFormat.onchange = updateExportControls;
@@ -2705,14 +2745,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
 
       const copy = source.cloneNode(true);
       const {x, y, width, height} = source.viewBox.baseVal;
-      const credits = ['© OpenStreetMap contributors · openstreetmap.org/copyright'];
-      const includeBuildingCredit = exploded
-        ? explodedLayers.some(mode => explodedBuildingModes.has(mode))
-        : editorVisibility.buildings;
-      const includeParcelCredit = exploded ? explodedLayers.includes('parcels') : parcelToggle.checked;
-      if (useOfficialBuildings && includeBuildingCredit) credits.push(officialBuildingCredit);
-      if (parcels.credit && (includeParcelCredit || (editorVisibility.center && parcels.siteMarkup))) credits.push(parcels.credit);
-      if (copy.querySelector('.satellite-imagery')) credits.push(imageryCredit);
+      const credits = includeMapCredits ? currentMapCredits(exploded, copy) : [];
 
       copy.removeAttribute('class');
       copy.removeAttribute('tabindex');
@@ -2720,7 +2753,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       for (const selected of copy.querySelectorAll('[data-selected-annotation]')) selected.removeAttribute('data-selected-annotation');
 
       let name = prefix + '분해도';
-      let exportHeight = height + 14 + credits.length * 14;
+      let exportHeight = credits.length ? height + 14 + credits.length * 14 : height;
       let creditY = y + height + 15;
       if (!exploded) {
         copy.querySelector(savedIn3D ? '.map-plan' : '.map-axonometric').remove();
@@ -2728,7 +2761,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
         for (const mark of copy.querySelectorAll('[data-map-guide]')) {
           if (!mapGuideVisibility[mark.dataset.mapGuide]) mark.remove();
         }
-        exportHeight = 690 + (credits.length - 1) * 14;
+        if (credits.length) exportHeight = 690 + (credits.length - 1) * 14;
         creditY = 351;
         const label = selectedAnalysis === 'base' ? '대지분석' : analysisLabels[selectedAnalysis];
         const dateSuffix = selectedAnalysis === 'sunlight' ? '_' + sunlightDate : '';
@@ -2738,7 +2771,7 @@ function renderMapEditor(address, analysisData, landscape, parcels, radius, useO
       copy.setAttribute('width', width);
       copy.setAttribute('height', exportHeight);
       copy.querySelector(exploded ? '.stack-paper' : '.map-paper').setAttribute('height', exportHeight);
-      appendMapCredits(copy, credits, x + mapFrameInset, creditY);
+      if (credits.length) appendMapCredits(copy, credits, x + mapFrameInset, creditY);
       await exportMapImage(copy, name, format, useOfficialBuildings);
       status.textContent = '';
     } catch {
